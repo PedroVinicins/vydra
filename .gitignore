@@ -1,0 +1,27 @@
+# Build outputs
+extension/node_modules/
+extension/dist/
+native/target/
+release-assets/
+
+# Local configuration and state
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+config.json
+config.invalid-*.json
+
+# OS / editor files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Local test artifacts
+*.part
+*.ytdl

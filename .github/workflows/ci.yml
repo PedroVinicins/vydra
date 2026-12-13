@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main, development]
+  pull_request:
+    branches: [main, development]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend · typecheck, build e testes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Obter código
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Instalar dependências
+        working-directory: extension
+        run: npm ci
+
+      - name: Build de produção
+        working-directory: extension
+        run: npm run build
+
+      - name: Testes frontend
+        working-directory: extension
+        run: npm test
+
+  native:
+    name: Host Rust · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: Obter código
+        uses: actions/checkout@v4
+
+      - name: Configurar Rust estável
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Verificar formatação
+        working-directory: native
+        run: cargo fmt --check
+
+      - name: Verificar host
+        working-directory: native
+        run: cargo check --locked
+
+      - name: Testar host
+        working-directory: native
+        run: cargo test --locked

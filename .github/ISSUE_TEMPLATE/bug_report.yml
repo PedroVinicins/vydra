@@ -1,0 +1,42 @@
+name: Relatar um problema
+description: Ajude a reproduzir um erro no Vydra.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Não publique cookies, URLs privadas, informações de conta ou caminhos com dados pessoais.
+  - type: input
+    id: version
+    attributes:
+      label: Versão do Vydra
+      placeholder: 0.2.0
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: Versão do macOS e arquitetura
+      placeholder: macOS 15, Apple Silicon
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Passos para reproduzir
+      description: Informe passos mínimos, sem dados sensíveis.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Resultado esperado
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Resultado observado e mensagem de erro
+    validations:
+      required: true

@@ -1,0 +1,134 @@
+name: Publicar release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag já publicada (ex.: v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Testar, empacotar e publicar
+    runs-on: macos-latest
+    steps:
+      - name: Obter código
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Configurar Rust estável e alvos macOS
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Conferir tag e versões
+        id: version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Tag inválida: $RELEASE_TAG (esperado vX.Y.Z)" >&2
+            exit 1
+          fi
+          node - "$VERSION" <<'NODE'
+          const fs = require('node:fs')
+          const expected = process.argv[2]
+          const pkg = JSON.parse(fs.readFileSync('extension/package.json', 'utf8'))
+          const manifest = JSON.parse(fs.readFileSync('extension/public/manifest.json', 'utf8'))
+          const cargo = fs.readFileSync('native/Cargo.toml', 'utf8')
+          const cargoVersion = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1]
+          const versions = {
+            'extension/package.json': pkg.version,
+            'extension/public/manifest.json': manifest.version,
+            'native/Cargo.toml': cargoVersion,
+          }
+          for (const [file, version] of Object.entries(versions)) {
+            if (version !== expected) {
+              console.error(`${file}: ${version ?? 'versão não encontrada'} (release ${expected})`)
+              process.exitCode = 1
+            }
+          }
+          NODE
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Instalar dependências frontend
+        working-directory: extension
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: extension
+        run: npm run build
+
+      - name: Testes frontend
+        working-directory: extension
+        run: npm test
+
+      - name: Formatar, verificar e testar Rust
+        working-directory: native
+        run: |
+          cargo fmt --check
+          cargo check --locked
+          cargo test --locked
+
+      - name: Compilar host macOS Intel e Apple Silicon
+        working-directory: native
+        run: |
+          cargo build --release --locked --target x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
+          mkdir -p release-assets/universal
+          lipo -create \
+            target/x86_64-apple-darwin/release/video-downloader-host \
+            target/aarch64-apple-darwin/release/video-downloader-host \
+            -output release-assets/universal/video-downloader-host
+          chmod +x release-assets/universal/video-downloader-host
+          cp scripts/install-macos.sh release-assets/universal/install-macos.sh
+          cp Cargo.toml Cargo.lock release-assets/universal/
+          lipo -info release-assets/universal/video-downloader-host
+
+      - name: Empacotar artefatos e checksums
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          cd extension
+          ditto -c -k --sequesterRsrc --keepParent dist "../release-assets/vydra-extension-v${VERSION}.zip"
+          cd ../native
+          ditto -c -k --sequesterRsrc --keepParent release-assets/universal "../release-assets/vydra-native-macos-universal-v${VERSION}.zip"
+          cd ../release-assets
+          shasum -a 256 ./*.zip > SHA256SUMS.txt
+
+      - name: Publicar no GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: Vydra v${{ steps.version.outputs.version }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/vydra-extension-v${{ steps.version.outputs.version }}.zip
+            release-assets/vydra-native-macos-universal-v${{ steps.version.outputs.version }}.zip
+            release-assets/SHA256SUMS.txt
