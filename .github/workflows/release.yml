@@ -115,9 +115,9 @@ jobs:
           set -euo pipefail
           mkdir -p release-assets
           cd extension
-          ditto -c -k --sequesterRsrc --keepParent dist "../release-assets/vydra-extension-v${VERSION}.zip"
+          ditto -c -k --norsrc --keepParent dist "../release-assets/vydra-extension-v${VERSION}.zip"
           cd ../native
-          ditto -c -k --sequesterRsrc --keepParent release-assets/universal "../release-assets/vydra-native-macos-universal-v${VERSION}.zip"
+          ditto -c -k --norsrc --keepParent release-assets/universal "../release-assets/vydra-native-macos-universal-v${VERSION}.zip"
           cd ../release-assets
           shasum -a 256 ./*.zip > SHA256SUMS.txt
 
