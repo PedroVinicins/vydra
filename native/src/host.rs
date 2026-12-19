@@ -6,9 +6,10 @@ use crate::history::History;
 use crate::manager::{EventSink, Manager};
 use crate::protocol::{
     ApiError, Config, DownloadIdPayload, DownloadListPayload, DownloadStatus, ErrorCode,
-    HistoryQueryPayload, OkPayload, OpenLocationPayload, PongPayload, RequestEnvelope,
-    ResponseEnvelope, StartDownloadPayload, StartDownloadResult, StatusQueryPayload,
-    UpdateConfigPayload, UrlPayload, VersionPayload, HOST_VERSION, PROTOCOL_VERSION,
+    HistoryQueryPayload, OkPayload, OpenLocationPayload, PongPayload, RemoveDownloadPayload,
+    RequestEnvelope, ResponseEnvelope, StartDownloadPayload, StartDownloadResult,
+    StatusQueryPayload, UpdateConfigPayload, UrlPayload, VersionPayload, HOST_VERSION,
+    PROTOCOL_VERSION,
 };
 use crate::url_policy::validate_url;
 use crate::ytdlp;
@@ -99,6 +100,27 @@ impl Host {
                 let status = self.manager.cancel(&request.download_id)?;
                 Ok(json!(StartDownloadResult { download: status }))
             }
+            "PAUSE_DOWNLOAD" => {
+                let request: DownloadIdPayload = parse_payload(payload, "PAUSE_DOWNLOAD")?;
+                let status = self.manager.pause(&request.download_id)?;
+                Ok(json!(StartDownloadResult { download: status }))
+            }
+            "RESUME_DOWNLOAD" => {
+                let request: DownloadIdPayload = parse_payload(payload, "RESUME_DOWNLOAD")?;
+                let status = self.manager.resume(&request.download_id)?;
+                Ok(json!(StartDownloadResult { download: status }))
+            }
+            "RESTART_DOWNLOAD" => {
+                let request: DownloadIdPayload = parse_payload(payload, "RESTART_DOWNLOAD")?;
+                let status = self.manager.restart(&request.download_id)?;
+                Ok(json!(StartDownloadResult { download: status }))
+            }
+            "REMOVE_DOWNLOAD" => {
+                let request: RemoveDownloadPayload = parse_payload(payload, "REMOVE_DOWNLOAD")?;
+                self.manager
+                    .remove(&request.download_id, request.delete_files)?;
+                Ok(json!(OkPayload { ok: true }))
+            }
             "GET_DOWNLOAD_STATUS" => {
                 let query: StatusQueryPayload = parse_payload(payload, "GET_DOWNLOAD_STATUS")?;
                 let downloads: Vec<DownloadStatus> = match query.download_id {
@@ -107,7 +129,7 @@ impl Host {
                         None => {
                             return Err(ApiError::new(
                                 ErrorCode::NotFound,
-                                "Download não encontrado nesta sessão.",
+                                "Download não encontrado.",
                             ))
                         }
                     },
@@ -207,14 +229,6 @@ pub fn run() -> Result<(), String> {
         }
     };
 
-    if let Ok(count) = history.mark_stale_as_failed(
-        "Download interrompido por reinício do host. Verifique o arquivo na pasta de destino.",
-    ) {
-        if count > 0 {
-            eprintln!("[host] {count} download(s) marcado(s) como interrompido(s) no histórico.");
-        }
-    }
-
     let stdout: SharedWriter = Arc::new(Mutex::new(io::stdout()));
     let (event_sender, event_receiver) = mpsc::channel();
     let writer = spawn_event_writer(event_receiver, Arc::clone(&stdout));
@@ -224,6 +238,11 @@ pub fn run() -> Result<(), String> {
         Arc::clone(&history),
         EventSink::new(event_sender),
     ));
+    // Reconcilia banco x processos antes de aceitar comandos: retoma
+    // automaticamente o que pode ser retomado e reenfileira o que perdeu o
+    // worker sem deixar downloads cancelados "ressuscitarem".
+    manager.recover_startup();
+    manager.start_monitor();
     let host = Arc::new(Host::new(
         Arc::clone(&manager),
         Arc::clone(&config_store),
@@ -325,25 +344,119 @@ pub fn extract_cli(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Gera o manifesto de instalação apenas com o ID de extensão informado.
-pub fn print_manifest(extension_id: &str) -> Result<(), String> {
+fn validate_extension_id(extension_id: &str) -> Result<(), String> {
     if extension_id.len() != 32 || !extension_id.chars().all(|c| ('a'..='p').contains(&c)) {
         return Err(
             "ID de extensão inválido. Use os 32 caracteres exibidos em chrome://extensions.".into(),
         );
     }
+    Ok(())
+}
+
+fn manifest_json(extension_id: &str) -> Result<serde_json::Value, String> {
+    validate_extension_id(extension_id)?;
     let host_path = std::env::current_exe()
         .map_err(|e| format!("Não foi possível localizar o executável: {e}"))?;
-    let manifest = json!({
+    Ok(json!({
         "name": "com.pedro.videodownloader",
         "description": "Video Downloader local native host",
         "path": host_path.to_string_lossy(),
         "type": "stdio",
         "allowed_origins": [format!("chrome-extension://{extension_id}/")]
-    });
+    }))
+}
+
+/// Gera o manifesto de instalação apenas com o ID de extensão informado.
+pub fn print_manifest(extension_id: &str) -> Result<(), String> {
+    let manifest = manifest_json(extension_id)?;
     println!(
         "{}",
         serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+/// Instala o manifesto no local padrão da plataforma e, no Windows, registra
+/// a chave HKCU do Chrome. Não requer privilégios administrativos.
+pub fn install_host(extension_id: &str) -> Result<(), String> {
+    let manifest = manifest_json(extension_id)?;
+    let contents =
+        serde_json::to_vec_pretty(&manifest).map_err(|e| format!("Manifesto inválido: {e}"))?;
+    let paths = crate::platform::manifest_paths(crate::protocol::HOST_NAME)?;
+    for path in &paths {
+        crate::paths::write_atomic(path, &contents)?;
+    }
+    let primary = paths
+        .first()
+        .ok_or("Nenhum caminho de manifesto disponível")?;
+    crate::platform::register_manifest(crate::protocol::HOST_NAME, primary)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "ok": true,
+            "hostName": crate::protocol::HOST_NAME,
+            "manifests": paths.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>(),
+            "registryKey": if crate::platform::is_windows() {
+                Some(crate::platform::registry_key(crate::protocol::HOST_NAME))
+            } else {
+                None
+            },
+            "host": std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+        }))
+        .map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+/// Remove o manifesto e a chave de registro. Configuração, banco e downloads
+/// NÃO são apagados.
+pub fn uninstall_host() -> Result<(), String> {
+    crate::platform::unregister_manifest(crate::protocol::HOST_NAME)?;
+    let mut removed = Vec::new();
+    for path in crate::platform::manifest_paths(crate::protocol::HOST_NAME)? {
+        if path.exists() {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("Não foi possível remover {}: {e}", path.display()))?;
+            removed.push(path.to_string_lossy().to_string());
+        }
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "ok": true,
+            "removedManifests": removed,
+            "registryRemoved": crate::platform::is_windows(),
+            "note": "Configuração, banco e downloads foram preservados."
+        }))
+        .map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+/// Diagnóstico de instalação (caminhos + presença da chave HKCU).
+pub fn install_status() -> Result<(), String> {
+    let paths = crate::platform::manifest_paths(crate::protocol::HOST_NAME)?;
+    let manifests: Vec<serde_json::Value> = paths
+        .iter()
+        .map(|path| {
+            json!({
+                "path": path.to_string_lossy(),
+                "exists": path.exists()
+            })
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "hostName": crate::protocol::HOST_NAME,
+            "os": crate::platform::os_name(),
+            "binDir": crate::platform::install_bin_dir().map(|p| p.to_string_lossy().to_string()).ok(),
+            "manifests": manifests,
+            "registryKey": crate::platform::registry_key(crate::protocol::HOST_NAME),
+            "registryInstalled": crate::platform::registry_installed(crate::protocol::HOST_NAME),
+            "host": std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+        }))
+        .map_err(|e| e.to_string())?
     );
     Ok(())
 }

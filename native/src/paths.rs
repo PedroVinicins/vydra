@@ -1,120 +1,62 @@
-//! Resolução de diretórios e localização de executáveis.
+//! Utilidades de caminho compartilhadas por todas as plataformas.
 //!
-//! O Chrome pode iniciar o host nativo com um `PATH` reduzido (frequentemente
-//! apenas `/usr/bin:/bin`). Portanto não confiamos exclusivamente no `PATH`:
-//! procuramos também em locais conhecidos do usuário e do Homebrew.
+//! Diretórios específicos do sistema, descoberta de executáveis e integração
+//! com o gerenciador de arquivos ficam em [`crate::platform`]. Aqui ficam
+//! apenas operações puramente de caminho.
 
 use std::path::{Path, PathBuf};
 
-pub const APP_DIR_NAME: &str = "VideoDownloader";
+pub use crate::platform::{
+    apply_child_path, config_dir, default_download_dir, find_executable, home_dir,
+    is_executable_file,
+};
 
-pub fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
-}
-
-/// Diretório de configuração/estado do aplicativo.
-pub fn config_dir() -> Result<PathBuf, String> {
-    if let Some(custom) = std::env::var_os("VD_CONFIG_DIR") {
-        let path = PathBuf::from(custom);
-        std::fs::create_dir_all(&path)
-            .map_err(|e| format!("Não foi possível criar VD_CONFIG_DIR: {e}"))?;
-        return Ok(path);
-    }
-
-    let path = if cfg!(target_os = "macos") {
-        let home = home_dir().ok_or("Não foi possível localizar a pasta pessoal")?;
-        home.join("Library")
-            .join("Application Support")
-            .join(APP_DIR_NAME)
-    } else if cfg!(target_os = "windows") {
-        let appdata = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .or_else(home_dir)
-            .ok_or("Não foi possível localizar APPDATA")?;
-        appdata.join(APP_DIR_NAME)
-    } else {
-        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-            PathBuf::from(xdg).join("video-downloader")
-        } else {
-            let home = home_dir().ok_or("Não foi possível localizar a pasta pessoal")?;
-            home.join(".config").join("video-downloader")
-        }
-    };
-
-    std::fs::create_dir_all(&path)
-        .map_err(|e| format!("Não foi possível criar o diretório de configuração: {e}"))?;
-    Ok(path)
-}
-
-/// Pasta de downloads padrão: `~/Downloads/VideoDownloader`.
-pub fn default_download_dir() -> Result<PathBuf, String> {
-    let home = home_dir().ok_or("Não foi possível localizar a pasta pessoal")?;
-    Ok(home.join("Downloads").join(APP_DIR_NAME))
-}
-
-/// Expande `~` e variáveis de ambiente simples (`$HOME`).
+/// Expande `~`, `~/` e variáveis de ambiente simples.
+///
+/// No Windows aceita também `%LOCALAPPDATA%` e `%USERPROFILE%`, que aparecem
+/// com frequência em caminhos colados pelo usuário.
 pub fn expand_path(input: &str) -> PathBuf {
-    let trimmed = input.trim();
+    let trimmed = input.trim().trim_matches('"');
     if trimmed == "~" {
         if let Some(home) = home_dir() {
             return home;
         }
     }
-    if let Some(rest) = trimmed.strip_prefix("~/") {
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
         if let Some(home) = home_dir() {
             return home.join(rest);
         }
     }
-    PathBuf::from(trimmed)
+
+    let expanded = expand_environment(trimmed);
+    PathBuf::from(expanded)
 }
 
-fn path_entries() -> Vec<PathBuf> {
-    let mut entries = Vec::new();
-    if let Ok(path) = std::env::var("PATH") {
-        entries.extend(
-            path.split(':')
-                .filter(|entry| !entry.is_empty())
-                .map(PathBuf::from),
-        );
-    }
-    if let Some(home) = home_dir() {
-        entries.push(home.join(".local").join("bin"));
-        entries.push(home.join(".cargo").join("bin"));
-    }
-    entries.push(PathBuf::from("/opt/homebrew/bin"));
-    entries.push(PathBuf::from("/usr/local/bin"));
-    entries.push(PathBuf::from("/usr/bin"));
-    entries.push(PathBuf::from("/bin"));
-    entries
-}
-
-/// Procura um executável nos diretórios conhecidos.
-pub fn find_executable(name: &str) -> Option<PathBuf> {
-    if name.contains('/') {
-        let path = expand_path(name);
-        return path.is_file().then_some(path);
-    }
-    path_entries()
-        .into_iter()
-        .map(|dir| dir.join(name))
-        .find(|candidate| is_executable_file(candidate))
-}
-
-pub fn is_executable_file(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        match std::fs::metadata(path) {
-            Ok(meta) => meta.is_file() && (meta.permissions().mode() & 0o111 != 0),
-            Err(_) => false,
+fn expand_environment(input: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        let (before, after_start) = rest.split_at(start);
+        output.push_str(before);
+        let after = after_start.trim_start_matches('%');
+        if let Some(end) = after.find('%') {
+            let name = &after[..end];
+            if !name.is_empty() {
+                if let Some(value) = std::env::var_os(name) {
+                    output.push_str(&value.to_string_lossy());
+                    rest = &after[end + 1..];
+                    continue;
+                }
+            }
         }
+        output.push('%');
+        rest = after;
     }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
+    output.push_str(rest);
+    output
 }
 
 /// Resolve o caminho configurado. Um caminho configurado inválido gera erro
@@ -133,55 +75,12 @@ pub fn resolve_executable(name: &str, configured: Option<&str>) -> Result<Option
     Ok(find_executable(name))
 }
 
-/// `PATH` usado pelos processos filhos (yt-dlp e FFmpeg).
-///
-/// O Chrome pode iniciar o host com um `PATH` reduzido (`/usr/bin:/bin`). Nesse
-/// caso, o shebang `#!/usr/bin/env python3` do yt-dlp resolve para o Python
-/// antigo do sistema (3.9 no macOS) e o yt-dlp recusa iniciar. Colocamos
-/// primeiro os diretórios onde costuma haver um Python compatível e os
-/// binários do usuário/Homebrew, e só depois o `PATH` herdado e `/usr/bin`.
-pub fn command_path() -> std::ffi::OsString {
-    let mut entries: Vec<PathBuf> = Vec::new();
-    let mut add = |path: PathBuf| {
-        if !path.as_os_str().is_empty() && !entries.iter().any(|entry| entry == &path) {
-            entries.push(path);
-        }
-    };
-
-    if let Some(home) = home_dir() {
-        add(home.join(".local").join("bin"));
-        add(home.join(".cargo").join("bin"));
-        add(home.join(".pyenv").join("shims"));
-    }
-    if let Some(root) = std::env::var_os("PYENV_ROOT") {
-        add(PathBuf::from(root).join("shims"));
-    }
-    add(PathBuf::from("/opt/homebrew/bin"));
-    add(PathBuf::from("/usr/local/bin"));
-
-    if let Ok(current) = std::env::var("PATH") {
-        for entry in current.split(':').filter(|entry| !entry.is_empty()) {
-            add(PathBuf::from(entry));
-        }
-    }
-    for dir in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
-        add(PathBuf::from(dir));
-    }
-
-    std::env::join_paths(entries).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
-}
-
-/// Aplica o `PATH` mínimo/seguro aos processos filhos.
-pub fn apply_child_path(command: &mut std::process::Command) {
-    command.env("PATH", command_path());
-}
-
 /// Confirma que `path` está contido em `base` (comparação canônica quando
 /// possível, lexical como fallback para arquivos que ainda não existem).
 pub fn is_within(path: &Path, base: &Path) -> bool {
     let canonical = |p: &Path| -> PathBuf {
         p.canonicalize().unwrap_or_else(|_| {
-            let mut absolute = if p.is_absolute() {
+            let absolute = if p.is_absolute() {
                 p.to_path_buf()
             } else {
                 std::env::current_dir().unwrap_or_default().join(p)
@@ -197,8 +96,7 @@ pub fn is_within(path: &Path, base: &Path) -> bool {
                     other => normalized.push(other.as_os_str()),
                 }
             }
-            absolute = normalized;
-            absolute
+            normalized
         })
     };
     canonical(path).starts_with(canonical(base))
@@ -215,12 +113,32 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp-write");
     std::fs::write(&tmp, contents)
         .map_err(|e| format!("Não foi possível gravar {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        format!(
-            "Não foi possível concluir a gravação de {}: {e}",
-            path.display()
-        )
-    })
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(rename_error) => {
+            // No Windows, rename não substitui um arquivo existente. O remove
+            // só acontece após a gravação do temporário ter sido concluída.
+            if path.exists() {
+                std::fs::remove_file(path).map_err(|e| {
+                    format!(
+                        "Não foi possível substituir {}: {e} (rename anterior: {rename_error})",
+                        path.display()
+                    )
+                })?;
+                std::fs::rename(&tmp, path).map_err(|e| {
+                    format!(
+                        "Não foi possível concluir a gravação de {}: {e}",
+                        path.display()
+                    )
+                })
+            } else {
+                Err(format!(
+                    "Não foi possível concluir a gravação de {}: {rename_error}",
+                    path.display()
+                ))
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -236,34 +154,62 @@ mod tests {
 
     #[test]
     fn expand_path_keeps_absolute_paths() {
-        assert_eq!(expand_path("/tmp/video"), PathBuf::from("/tmp/video"));
+        let absolute = if cfg!(windows) {
+            "C:\\Videos"
+        } else {
+            "/tmp/video"
+        };
+        assert_eq!(expand_path(absolute), PathBuf::from(absolute));
+    }
+
+    #[test]
+    fn expand_path_expands_percent_variables() {
+        let expanded = expand_path("%VD_TEST_EXPAND%");
+        // Variável inexistente é mantida literalmente.
+        assert_eq!(expanded, PathBuf::from("%VD_TEST_EXPAND%"));
+        unsafe {
+            std::env::set_var("VD_TEST_EXPAND", "/tmp/vd-expand");
+        }
+        assert_eq!(
+            expand_path("%VD_TEST_EXPAND%/file"),
+            PathBuf::from("/tmp/vd-expand/file")
+        );
+        unsafe {
+            std::env::remove_var("VD_TEST_EXPAND");
+        }
     }
 
     #[test]
     fn find_executable_accepts_absolute_path() {
-        let found = find_executable("/bin/sh");
-        assert_eq!(found, Some(PathBuf::from("/bin/sh")));
+        let exe = std::env::current_exe().expect("executável dos testes");
+        assert_eq!(find_executable(&exe.to_string_lossy()), Some(exe));
     }
 
     #[test]
     fn resolve_rejects_invalid_configured_path() {
-        let error = resolve_executable("yt-dlp", Some("/definitely/not/here/yt-dlp"))
+        let missing = std::env::temp_dir().join("definitely-not-here-yt-dlp");
+        let error = resolve_executable("yt-dlp", Some(&missing.to_string_lossy()))
             .expect_err("deveria falhar");
         assert!(error.contains("não é um executável válido"));
     }
 
     #[test]
     fn is_within_rejects_parent_traversal() {
-        let base = PathBuf::from("/tmp/vd-base");
-        assert!(is_within(Path::new("/tmp/vd-base/file.mp4"), &base));
-        assert!(!is_within(Path::new("/tmp/vd-base/../etc/passwd"), &base));
-        assert!(!is_within(Path::new("/tmp/other/file.mp4"), &base));
+        let base = if cfg!(windows) {
+            PathBuf::from("C:\\vd-base")
+        } else {
+            PathBuf::from("/tmp/vd-base")
+        };
+        let inside = base.join("file.mp4");
+        let outside = base.join("..").join("other").join("file.mp4");
+        assert!(is_within(&inside, &base));
+        assert!(!is_within(&outside, &base));
     }
 
     #[cfg(unix)]
     #[test]
     fn command_path_prefers_user_and_homebrew_dirs() {
-        let raw = command_path();
+        let raw = crate::platform::command_path();
         let text = raw.to_string_lossy();
         let parts: Vec<&str> = text.split(':').collect();
         let usr_local = parts.iter().position(|part| *part == "/usr/local/bin");
@@ -282,11 +228,13 @@ mod tests {
     }
 
     #[test]
-    fn write_atomic_creates_file() {
+    fn write_atomic_creates_and_replaces_file() {
         let dir = std::env::temp_dir().join(format!("vd-paths-test-{}", std::process::id()));
         let file = dir.join("nested").join("config.json");
         write_atomic(&file, b"{}").unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+        write_atomic(&file, b"{\"a\":1}").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"a\":1}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

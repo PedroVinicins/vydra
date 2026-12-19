@@ -1,119 +1,123 @@
 # 10 — Gerenciador de downloads
 
-Implementado em `native/src/manager.rs`. Mantém as tarefas em memória durante a sessão do host e espelha o estado no SQLite.
+Implementado em `native/src/manager.rs`, com o ciclo do processo em `native/src/worker.rs` e a máquina de estados em `native/src/state.rs`. O gerenciador **não executa o yt-dlp**: ele agenda workers destacados, observa o SQLite e emite eventos.
 
-## Estrutura de uma tarefa
+## Estrutura
 
 ```rust
-struct Task {
-    status: Mutex<DownloadStatus>,
-    cancel: AtomicBool,
-    child: Mutex<Option<Child>>,
+pub struct Manager {
+    config: RwLock<Config>,
+    history: Arc<History>,
+    sink: EventSink,
+    counter: AtomicU64,
+    children: Mutex<HashMap<String, Child>>,   // só filhos iniciados por este host
+    spawning: Mutex<HashSet<String>>,          // spawns em andamento
+    last_emitted: Mutex<HashMap<String, EmittedSnapshot>>,
+    spawn_workers: bool,                       // false nos testes
+    monitor_started: AtomicBool,
 }
 ```
 
-O `DownloadStatus` contém:
+O estado durável **não** fica em memória: `downloads` no SQLite é a fonte de verdade. `children` serve apenas para `try_wait`/reaping dos processos que este host criou.
 
-- `id`, `url`, `title`;
-- `state`, `progress`;
-- `downloadedBytes`, `totalBytes`, `speedBytesPerSecond`, `etaSeconds`;
-- `filename`, `filePath`, `fileSize`;
-- `selector`, `container`, `audioFormat`;
-- `error`, `createdAt`, `updatedAt`.
+## Início de um download
 
-## Início
+`START_DOWNLOAD` executa:
 
-`START_DOWNLOAD` executa, nesta ordem:
+1. valida a URL (sintaxe + DNS + bloqueio de destinos privados);
+2. valida seletor, contêiner e formato de áudio;
+3. recusa contêiner + áudio simultâneos;
+4. carrega a configuração e garante a pasta de downloads;
+5. calcula uma chave de deduplicação (URL + seletor + contêiner + áudio + diretório);
+6. insere a linha `queued` (ou reutiliza uma linha viva idêntica);
+7. emite o snapshot;
+8. chama `pump()` para iniciar um worker se houver vaga.
 
-1. valida a URL (sintaxe + DNS);
-2. valida o seletor contra a allowlist;
-3. valida contêiner e formato de áudio;
-4. recusa contêiner + áudio simultâneos;
-5. carrega a configuração e garante a pasta de downloads;
-6. cria ID `dl-<timestamp>-<contador>`;
-7. sanitiza o título e cria o estado `queued`;
-8. grava no histórico e emite `DOWNLOAD_STATE`;
-9. inicia uma thread de worker;
-10. responde imediatamente com o status `queued`.
+A resposta é imediata. O download não é considerado concluído por ter sido iniciado; `completed` só é gravado depois que o arquivo final existe no disco.
 
 ## Fila e concorrência
 
-- `maxConcurrentDownloads` define o número de vagas (1 a 6; padrão 2).
-- O worker aguarda uma vaga em `Condvar` enquanto `active >= limite`.
-- Ao terminar, a vaga é liberada e a próxima tarefa é notificada.
-- Alterar a configuração em tempo de execução atualiza o limite e notifica todos os workers.
+- Limite: `maxConcurrentDownloads`, normalizado entre 1 e 6.
+- `pump()` conta os estados em execução no SQLite (`count_running`) e inicia, em FIFO, linhas `queued`/`resuming` sem worker vivo.
+- `spawning` evita que duas chamadas concorrentes iniciem o mesmo ID.
+- Cada worker é `video-downloader-host --worker <id>`, iniciado com `std::process::Command` + `configure_detached`.
+- No Windows, se o spawn com `CREATE_BREAKAWAY_FROM_JOB` falhar (Job Object restritivo), o host tenta novamente sem esse flag.
+- O monitor roda a cada ~700 ms e executa: reaping, recuperação de órfãos, auto-retomada, `pump`, emissão e limpeza de paradas.
 
-## Estados
+## Pausa, retomada, reinício e remoção
 
-| Estado | Significado |
-| --- | --- |
-| `queued` | Criado, aguardando vaga |
-| `preparing` | Vaga obtida, resolvendo binários/pasta |
-| `downloading` | Processo do yt-dlp em execução |
-| `processing` | yt-dlp terminou a transferência; merge/conversão em curso |
-| `completed` | Arquivo final identificado |
-| `cancelled` | Cancelado pelo usuário |
-| `failed` | Erro de dependência, processo ou validação |
+### `pause` / `cancel`
 
-## Progresso
+`stop_with_state`:
 
-O worker lê o stdout linha a linha e interpreta:
+1. valida o estado atual;
+2. grava `paused`/`cancelled` e `stop_requested` **antes** de matar o processo;
+3. encerra a árvore (`kill_process_tree`);
+4. limpa apenas `worker_pid` imediatamente, mantendo `stop_requested` até o monitor confirmar a morte;
+5. emite o estado.
 
-- `@@PROGRESS@@{...}` → atualiza bytes, total, velocidade, ETA, percentual e nome do arquivo;
-- `@@FILE@@<caminho>` → define o arquivo final;
-- outras linhas → ignoradas.
+O worker também lê `stop_requested` e encerra o yt-dlp.
 
-O stderr é lido em thread separada para evitar deadlock. Linhas `ERROR:` são logadas e as últimas 200 são mantidas para a mensagem final.
+### `resume`
 
-O progresso não é gravado no SQLite a cada atualização; o histórico é persistido em transições de estado e no término, reduzindo I/O.
+Permitido apenas em `paused`/`interrupted` com `resumeSupported != false`.
 
-## Cancelamento
+- Se ainda houver um PID vivo, o host tenta encerrá-lo e espera até 2 s; se não morrer, retorna `CONFLICT`.
+- Transita para `resuming`, limpa `stop_requested`/PID e chama `pump()`.
+- `restart_required` e estados finais são recusados (`CONFLICT`/`NOT_RESUMABLE`).
 
-Comportamento por estado:
+### `restart`
 
-- **queued:** marca cancelado e o worker nunca inicia o processo.
-- **downloading/processing:** marca a flag e encerra o processo filho com `kill()`.
-- **terminal:** devolve o estado atual sem alteração.
+- Exige que não haja worker vivo.
+- Incrementa `attempt`, limpa estado/PID/erro/parcial e remove **apenas** temporários conhecidos dentro do diretório de saída.
+- Volta para `queued` e agenda.
 
-Estados terminais não são sobrescritos por eventos tardios. Há testes específicos para:
+### `remove`
 
-- cancelar antes de iniciar;
-- cancelar durante o download;
-- garantir que um download cancelado não “ressuscite”;
-- liberar a vaga para o próximo download.
-
-## Conclusão
-
-Ao receber o arquivo final:
-
-1. verifica se o caminho existe;
-2. obtém o tamanho com `metadata`;
-3. define `state = completed`, `progress = 100`;
-4. limpa velocidade/ETA;
-5. persiste no SQLite;
-6. emite `DOWNLOAD_STATE`.
-
-Se o processo terminar com código diferente de zero e não houver arquivo final válido, o estado vira `failed` com a última linha de erro útil.
+- Exige que não haja worker vivo (`CONFLICT` caso contrário).
+- Opcionalmente remove temporários (`deleteFiles`).
+- Apaga a linha do banco; **nunca** apaga o arquivo final concluído.
 
 ## Recuperação
 
-- Ao iniciar, o host chama `history.mark_stale_as_failed(...)`: linhas em `queued/preparing/downloading/processing` viram `failed` com mensagem de interrupção.
-- A extensão mantém um cache em `chrome.storage.local`. Ao reconectar, consulta `GET_DOWNLOAD_STATUS`; downloads locais que o host não conhece são marcados como falhos em vez de ficarem presos em “Baixando”.
-- O cache é gravado com debounce de 3 s durante progresso e imediatamente em transições/terminal.
+`recover_startup()` roda antes de aceitar comandos e é idempotente:
 
-## Abrir local
+```text
+reap_children → recover_stalled → auto_resume → pump
+```
 
-`OPEN_LOCATION`:
+`recover_stalled` percorre estados vivos:
 
-- com `downloadId`: procura o caminho na sessão e, se necessário, no histórico;
-- com `path`: exige que o caminho esteja dentro da pasta de downloads;
-- sem argumentos: abre a pasta de downloads.
+1. se o PID do banco ou do lock está vivo, apenas corrige `worker_pid` se necessário;
+2. se não há PID e o estado é `queued`/`resuming` sem worker, deixa o scheduler agir;
+3. caso contrário, `recover_crashed`:
+   - `processing` + arquivo final no disco → `completed`;
+   - parcial + `Range` → `interrupted` (`resumeSupported=true`) e auto-retomada;
+   - parcial + `Range` recusado → `restart_required` (`resumeSupported=false`);
+   - sem parcial e progresso 0 → `queued` (até 3 tentativas);
+   - sem parcial e progresso > 0 → `interrupted` sem retomada.
 
-No macOS, usa `open -R <arquivo>` para selecionar o arquivo ou `open <pasta>` para abrir a pasta.
+`auto_resume` só converte `interrupted` com `resumeSupported=true` e sem PID vivo para `resuming`. `paused` e `cancelled` nunca são tocados.
 
-## Limitações
+## Eventos
 
-- A fila vive apenas na memória do host. Reiniciar o host não retoma downloads.
-- Não há pausa/retomada; apenas cancelar e iniciar novamente.
-- O limite de concorrência é global por processo host, não por site.
-- Nomes de arquivo vêm do yt-dlp; conflitos são resolvidos pelo próprio yt-dlp.
+O monitor compara o snapshot atual com `last_emitted`:
+
+- mudança de estado ou primeira emissão → `DOWNLOAD_STATE`;
+- mesma linha com progresso/erro diferente → `DOWNLOAD_PROGRESS`.
+
+O payload é o `DownloadStatus` completo. A extensão também faz polling como fallback.
+
+## Testes
+
+`manager.rs` cobre, entre outros:
+
+- limite de concorrência e ausência de worker duplicado;
+- pausa sem parcial continua retomável (o worker recomeça do zero);
+- pausa com parcial preserva o `.part` e permite retomar;
+- retomada permitida com parcial;
+- reinício remove temporários;
+- recuperação de `processing` quando o arquivo final já existe;
+- cancelado não é recuperado.
+
+Os cenários de integração estão em [testing.md](testing.md).

@@ -11,9 +11,12 @@ mod history;
 mod host;
 mod manager;
 mod paths;
+mod platform;
 mod process;
 mod protocol;
+mod state;
 mod url_policy;
+mod worker;
 mod ytdlp;
 
 use std::process::ExitCode;
@@ -26,7 +29,11 @@ fn print_usage() {
          video-downloader-host --version       Mostra a versão\n  \
          video-downloader-host --check         Verifica dependências e configuração (JSON)\n  \
          video-downloader-host --extract <URL> Testa a extração de uma URL (JSON)\n  \
-         video-downloader-host --print-manifest <ID_DA_EXTENSAO>\n                                        Gera o manifesto do host\n"
+         video-downloader-host --print-manifest <ID_DA_EXTENSAO>\n                                        Gera o manifesto do host\n  \
+         video-downloader-host --install-host <ID_DA_EXTENSAO>\n                                        Instala o manifesto (e HKCU no Windows)\n  \
+         video-downloader-host --uninstall-host\n                                        Remove manifesto/registro, preservando dados\n  \
+         video-downloader-host --install-status\n                                        Mostra o estado da instalação (JSON)\n  \
+         video-downloader-host --worker <ID_DOWNLOAD>\n                                        Executa um worker de download (uso interno)\n"
     );
 }
 
@@ -56,6 +63,10 @@ fn main() -> ExitCode {
         [flag] if flag == "--check" => host::check_cli(),
         [flag, url] if flag == "--extract" => host::extract_cli(url),
         [flag, id] if flag == "--print-manifest" => host::print_manifest(id),
+        [flag, id] if flag == "--install-host" => host::install_host(id),
+        [flag] if flag == "--uninstall-host" => host::uninstall_host(),
+        [flag] if flag == "--install-status" => host::install_status(),
+        [flag, id] if flag == "--worker" => worker::run(id),
         [flag] if flag == "--help" || flag == "-h" => {
             print_usage();
             Ok(())

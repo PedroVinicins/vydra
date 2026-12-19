@@ -104,7 +104,7 @@ Isso impede injeção de flags adicionais.
 
 ## Processos filhos
 
-- `kill()` é chamado no cancelamento.
+- Pausa/cancelamento gravam o estado no SQLite antes de encerrar a árvore de processos (`SIGTERM` no grupo no Unix; `taskkill /T /F` no Windows).
 - Timeout de 120 s na extração e 10 s na verificação de binário.
 - stdout/stderr são lidos em threads separadas para evitar deadlock por buffer cheio.
 - O host não executa comandos fornecidos pela página; apenas URLs e seletores validados.

@@ -4,21 +4,21 @@
 
 ### Seus downloads de mídia. Locais, organizados e sob seu controle.
 
-Extensão para Chrome + aplicativo nativo para macOS, com **yt-dlp**, **FFmpeg** e Rust.
+Extensão para Chrome + aplicativo nativo para macOS e Windows x64, com **yt-dlp**, **FFmpeg** e Rust.
 
 [Instalação](#instalação) · [Como usar](#como-usar) · [Segurança](#segurança-e-uso-responsável) · [Documentação](docs/README.md) · [Reportar problema](https://github.com/PedroVinicins/vydra/issues)
 
 ![Chrome Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)
 ![Vue 3](https://img.shields.io/badge/Vue-3-42b883?logo=vuedotjs&logoColor=white)
 ![Rust](https://img.shields.io/badge/Host-Rust-DEA584?logo=rust&logoColor=black)
-![Plataforma](https://img.shields.io/badge/plataforma-macOS-111111?logo=apple&logoColor=white)
+![Plataforma](https://img.shields.io/badge/plataforma-macOS%20%7C%20Windows%20x64-111111?logo=apple&logoColor=white)
 ![Versão](https://img.shields.io/github/v/release/PedroVinicins/vydra?display_name=tag&label=vers%C3%A3o)
 
 </div>
 
 ---
 
-Vydra ajuda você a detectar mídia em uma página, analisar as opções reais de qualidade e organizar downloads em uma fila. A extensão conversa com um host nativo no seu Mac; o processamento acontece localmente com o yt-dlp e, quando necessário, FFmpeg.
+Vydra ajuda você a detectar mídia em uma página, analisar as opções reais de qualidade e organizar downloads em uma fila. A extensão conversa com um host nativo no seu computador; o processamento acontece localmente com o yt-dlp e, quando necessário, FFmpeg.
 
 > **Uso responsável:** baixe apenas conteúdo próprio ou para o qual você tem autorização. O Vydra não contorna DRM, paywalls, autenticação ou outros controles de acesso.
 
@@ -27,19 +27,20 @@ Vydra ajuda você a detectar mídia em uma página, analisar as opções reais d
 - **Detectar mídia** em elementos HTML5, links, metadados e recursos carregados pela página.
 - **Analisar uma URL** manualmente e consultar formatos e qualidades disponíveis no yt-dlp.
 - **Escolher vídeo ou áudio:** MP4, WebM, MKV ou formato original; MP3, M4A, WAV ou original.
-- **Acompanhar downloads** com progresso, velocidade e estimativa de conclusão; cancelar downloads ativos ou na fila.
-- **Organizar seu histórico** e abrir arquivos no Finder. Excluir um registro do histórico **não** apaga o arquivo.
+- **Acompanhar downloads** com progresso, velocidade e estimativa de conclusão; pausar, retomar, reiniciar, cancelar ou remover.
+- **Sobreviver a interrupções:** fechar o Chrome, reiniciar o host ou o computador não perde o progresso quando o servidor aceita `Range`.
+- **Organizar seu histórico** e abrir arquivos no Finder/Explorer. Excluir um registro do histórico **não** apaga o arquivo.
 - **Configurar** pasta de destino, caminhos de dependências, formato padrão e downloads simultâneos.
 
 A extensão inclui um popup para ações rápidas e uma página de gerenciador para downloads, histórico, configurações e diagnóstico.
 
 ## Instalação
 
-> O Vydra ainda não está publicado na Chrome Web Store. Instale a versão da aba **Releases** ou compile o projeto. O host nativo desta versão é voltado a macOS.
+> O Vydra ainda não está publicado na Chrome Web Store. Instale a versão da aba **Releases** ou compile o projeto. Há builds para macOS (universal) e Windows x64; o suporte Windows está implementado e compilado no CI, mas ainda não foi validado manualmente em uma máquina Windows.
 
 ### Requisitos
 
-- macOS e Google Chrome 110 ou superior.
+- macOS 12+ ou Windows 10/11 x64, com Google Chrome 110 ou superior.
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) instalado.
 - FFmpeg para combinar faixas separadas, remuxar ou converter áudio.
 - Para compilar da fonte: Node.js 20+, npm e Rust estável.
@@ -92,13 +93,22 @@ O binário da release é universal (Intel + Apple Silicon), mas ainda não é
 assinado/notarizado. Se o macOS bloquear sua execução, compile o host da fonte
 pelo primeiro método.
 
+**No Windows x64** (PowerShell):
+
+```powershell
+cd vydra\native\scripts
+.\install-windows.ps1 SEU_ID_DA_EXTENSAO
+```
+
+O instalador copia o host para `%LOCALAPPDATA%\VideoDownloader\bin`, grava o manifesto e registra a chave HKCU do Chrome, sem exigir administrador. Passo a passo, dependências e desinstalação em [Instalação no Windows](docs/windows-installation.md).
+
 ### 4. Reinicie o Chrome
 
 Feche todas as janelas do Chrome e abra novamente. Recarregue a extensão em `chrome://extensions` e abra o popup. O indicador deve mostrar **Conectado**.
 
 > O ID da extensão depende do local da pasta carregada. Se você mover a pasta e o ID mudar, registre o host novamente com o novo ID.
 
-Para instruções detalhadas, opções de diagnóstico e remoção, consulte [Instalação](docs/03-instalacao.md) e [Solução de problemas](docs/16-solucao-de-problemas.md).
+Para instruções detalhadas, opções de diagnóstico e remoção, consulte [Instalação](docs/03-instalacao.md), [Instalação no Windows](docs/windows-installation.md) e [Solução de problemas](docs/16-solucao-de-problemas.md).
 
 ## Como usar
 

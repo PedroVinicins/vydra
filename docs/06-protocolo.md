@@ -86,6 +86,10 @@ Eventos não têm `id` de requisição e podem chegar a qualquer momento. O clie
 | `EXTRACT_INFO` | `{ url }` | `ExtractedInfo` |
 | `START_DOWNLOAD` | `StartDownloadPayload` | `{ download: DownloadStatus }` |
 | `CANCEL_DOWNLOAD` | `{ downloadId }` | `{ download: DownloadStatus }` |
+| `PAUSE_DOWNLOAD` | `{ downloadId }` | `{ download: DownloadStatus }` |
+| `RESUME_DOWNLOAD` | `{ downloadId }` | `{ download: DownloadStatus }` |
+| `RESTART_DOWNLOAD` | `{ downloadId }` | `{ download: DownloadStatus }` |
+| `REMOVE_DOWNLOAD` | `{ downloadId, deleteFiles? }` | `{ ok: true }` |
 | `GET_DOWNLOAD_STATUS` | `{}` ou `{ downloadId }` | `{ downloads: DownloadStatus[] }` |
 | `GET_HISTORY` | `{ limit?, offset? }` | `{ items, total }` |
 | `DELETE_HISTORY` | `{ downloadId }` | `{ ok: true }` |
@@ -144,12 +148,15 @@ Regras:
 
 - `container` e `audioFormat` são mutuamente exclusivos.
 - `original` é normalizado para “sem conversão”.
-- A resposta é imediata com estado `queued`; o download roda em thread separada.
+- A resposta é imediata com estado `queued`; o download roda em um worker destacado (`--worker <id>`).
 - O ID tem o formato `dl-<timestamp>-<contador>`.
+- Downloads idênticos (URL + seletor + contêiner + áudio + diretório) em estado vivo são deduplicados e retornam o mesmo ID.
+
+`DownloadStatus` inclui `downloadDir`, `tempPath`, `resumeSupported`, `resumeReason` e `attempt`, além dos campos de progresso e resultado. Veja [download-states.md](download-states.md).
 
 ### `GET_DOWNLOAD_STATUS`
 
-Sem `downloadId`, retorna todas as tarefas conhecidas pelo host na sessão. Com `downloadId`, retorna somente aquela; se não existir, `NOT_FOUND`.
+Sem `downloadId`, retorna todos os downloads vivos do SQLite **e** os finalizados recentes (até 200). Com `downloadId`, retorna somente aquela; se não existir, `NOT_FOUND`. A extensão preserva entradas finais antigas que já estavam no cache local.
 
 ### `GET_HISTORY`
 
@@ -167,23 +174,14 @@ O arquivo precisa existir para `downloadId`; caso contrário, `NOT_FOUND`.
 
 | Evento | Quando |
 | --- | --- |
-| `DOWNLOAD_STATE` | Mudança de estado (queued, preparing, downloading, processing, completed, cancelled, failed) |
-| `DOWNLOAD_PROGRESS` | Linha de progresso do yt-dlp |
+| `DOWNLOAD_STATE` | Mudança de estado ou criação de um download. |
+| `DOWNLOAD_PROGRESS` | Atualização de progresso sem mudança de estado. |
 
-O payload é sempre um `DownloadStatus` completo. Estados terminais (`completed`, `cancelled`, `failed`) não podem ser sobrescritos por eventos tardios.
+O payload é sempre um `DownloadStatus` completo. Estados terminais (`completed`, `cancelled`, `failed`) não podem ser sobrescritos por eventos tardios. A remoção do registro é confirmada pela resposta de `REMOVE_DOWNLOAD`/`DELETE_HISTORY`; a extensão então emite `VD_DOWNLOAD_REMOVED` para as suas próprias telas.
 
 ## Estados de download
 
-```text
-queued → preparing → downloading → processing → completed
-   │          │            │            │
-   └──────────┴────────────┴────────────┴→ cancelled
-                                          → failed
-```
-
-- `processing` cobre pós-processamento/merge do FFmpeg.
-- `queued` pode ir direto para `cancelled` sem iniciar processo.
-- `failed` inclui erros de dependência, processo, rede ou validação tardia.
+Os estados são `queued`, `preparing`, `downloading`, `processing`, `resuming`, `paused`, `interrupted`, `restart_required`, `completed`, `failed` e `cancelled`. A máquina completa, as transições permitidas e as regras de recuperação estão em [download-states.md](download-states.md).
 
 ## Códigos de erro
 
@@ -196,6 +194,8 @@ queued → preparing → downloading → processing → completed
 | `DEPENDENCY_MISSING` | yt-dlp ausente ou caminho configurado inválido |
 | `EXTRACTION_FAILED` | yt-dlp não conseguiu analisar a URL |
 | `DOWNLOAD_FAILED` | Falha ao iniciar/executar o download |
+| `CONFLICT` | Ação incompatível com o estado atual (ex.: reiniciar em execução) |
+| `NOT_RESUMABLE` | Retomada solicitada sem suporte a `Range`/arquivo parcial |
 | `NOT_FOUND` | Download, histórico ou caminho inexistente |
 | `CONFIG_ERROR` | Falha ao ler/gravar configuração ou criar pasta |
 | `HISTORY_ERROR` | Falha no SQLite |
@@ -227,7 +227,7 @@ O cliente mantém uma **porta persistente** (`chrome.runtime.connectNative`) e u
 3. a próxima operação tenta reconectar;
 4. após conectar, `GET_DOWNLOAD_STATUS` reconcilia o cache local.
 
-O host não é um daemon: quando o Chrome encerra a porta, o processo recebe EOF no stdin e finaliza.
+O host não é um daemon: quando o Chrome encerra a porta, o processo host recebe EOF no stdin e finaliza. Os **workers** de download são destacados e continuam até terminar (ou até pausa/cancelamento); a extensão reconcilia o progresso ao reconectar.
 
 ## Exemplo mínimo em Python
 

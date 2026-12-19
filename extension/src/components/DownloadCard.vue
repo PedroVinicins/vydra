@@ -10,7 +10,7 @@ import {
   truncateMiddle
 } from '../shared/format'
 import type { DownloadStatus } from '../shared/protocol'
-import { isTerminalState } from '../shared/protocol'
+import { canResumeState, isRunningState, isTerminalState } from '../shared/protocol'
 import Icon from './Icon.vue'
 import ProgressBar from './ProgressBar.vue'
 
@@ -23,9 +23,19 @@ const props = withDefaults(
   { compact: false, showUrl: false }
 )
 
-const emit = defineEmits<{ cancel: [id: string]; open: [id: string] }>()
+const emit = defineEmits<{
+  cancel: [id: string]
+  pause: [id: string]
+  resume: [id: string]
+  restart: [id: string]
+  remove: [id: string]
+  open: [id: string]
+}>()
 
-const active = computed(() => !isTerminalState(props.download.state))
+const running = computed(() => isRunningState(props.download.state))
+const terminal = computed(() => isTerminalState(props.download.state))
+const resumable = computed(() => canResumeState(props.download))
+const showProgress = computed(() => !terminal.value && props.download.progress > 0)
 const percent = computed(() => formatPercent(props.download.progress))
 const toneClass = computed(() => {
   switch (stateTone(props.download.state)) {
@@ -46,6 +56,7 @@ const barTone = computed(() => {
     case 'completed':
       return 'success' as const
     case 'failed':
+    case 'restart_required':
       return 'danger' as const
     case 'cancelled':
       return 'neutral' as const
@@ -65,17 +76,34 @@ const stats = computed(() => {
     if (props.download.fileSize) parts.push(formatBytes(props.download.fileSize))
     return parts.join(' · ')
   }
-  if (active.value) {
+  if (running.value) {
     const total = props.download.totalBytes
     if (total) {
       parts.push(`${formatBytes(props.download.downloadedBytes)} de ${formatBytes(total)}`)
     } else if (props.download.downloadedBytes) {
       parts.push(formatBytes(props.download.downloadedBytes))
     }
-    if (props.download.speedBytesPerSecond) parts.push(formatSpeed(props.download.speedBytesPerSecond))
+    if (props.download.speedBytesPerSecond) {
+      parts.push(formatSpeed(props.download.speedBytesPerSecond))
+    }
     if (props.download.etaSeconds != null) parts.push(`ETA ${formatEta(props.download.etaSeconds)}`)
+    return parts.filter(Boolean).join(' · ')
   }
+  // Pausado/interrompido: mostra o que já foi baixado, sem inventar velocidade.
+  if (props.download.downloadedBytes) parts.push(formatBytes(props.download.downloadedBytes))
+  if (props.download.attempt > 1) parts.push(`tentativa ${props.download.attempt}`)
   return parts.filter(Boolean).join(' · ')
+})
+const notice = computed(() => {
+  if (props.download.state === 'restart_required') {
+    return props.download.resumeReason ?? props.download.error
+  }
+  if (props.download.state === 'interrupted' || props.download.state === 'paused') {
+    return props.download.resumeReason
+  }
+  if (props.download.state === 'failed') return props.download.error
+  if (props.download.error && props.download.state !== 'completed') return props.download.error
+  return null
 })
 </script>
 
@@ -96,10 +124,10 @@ const stats = computed(() => {
           <span :class="toneClass" class="shrink-0">{{ stateLabel(download.state) }}</span>
         </div>
 
-        <div v-if="active" class="mt-2 flex items-center gap-2">
+        <div v-if="showProgress" class="mt-2 flex items-center gap-2">
           <ProgressBar
             :progress="download.progress"
-            :active="download.state === 'downloading'"
+            :active="download.state === 'downloading' || download.state === 'resuming'"
             :tone="barTone"
             :height="3"
             class="flex-1"
@@ -110,10 +138,13 @@ const stats = computed(() => {
         <p v-if="stats" class="mt-1.5 text-[9.5px] tabular-nums text-mist-500">{{ stats }}</p>
 
         <p
-          v-if="download.error && download.state !== 'completed'"
-          class="mt-1.5 line-clamp-2 text-[9.5px] leading-relaxed text-danger-400/90"
+          v-if="notice"
+          class="mt-1.5 line-clamp-2 text-[9.5px] leading-relaxed"
+          :class="download.state === 'restart_required' || download.state === 'failed'
+            ? 'text-danger-400/90'
+            : 'text-mist-400'"
         >
-          {{ download.error }}
+          {{ notice }}
         </p>
 
         <p v-if="fileName" class="mt-1 truncate font-mono text-[9px] text-mist-600" :title="fileName">
@@ -124,9 +155,36 @@ const stats = computed(() => {
           {{ truncateMiddle(download.url, 70) }}
         </p>
 
-        <div v-if="!compact" class="mt-2 flex items-center gap-2">
+        <div v-if="!compact" class="mt-2 flex flex-wrap items-center gap-2">
           <button
-            v-if="active"
+            v-if="running"
+            type="button"
+            class="vd-btn-ghost h-7 px-2.5 text-[10px]"
+            @click="emit('pause', download.id)"
+          >
+            <Icon name="pause" :size="11" />
+            Pausar
+          </button>
+          <button
+            v-if="resumable"
+            type="button"
+            class="vd-btn-ghost h-7 px-2.5 text-[10px]"
+            @click="emit('resume', download.id)"
+          >
+            <Icon name="play" :size="11" filled />
+            Retomar
+          </button>
+          <button
+            v-if="!running"
+            type="button"
+            class="vd-btn-ghost h-7 px-2.5 text-[10px]"
+            @click="emit('restart', download.id)"
+          >
+            <Icon name="refresh" :size="11" />
+            Reiniciar
+          </button>
+          <button
+            v-if="running"
             type="button"
             class="vd-btn-danger h-7"
             @click="emit('cancel', download.id)"
@@ -141,7 +199,16 @@ const stats = computed(() => {
             @click="emit('open', download.id)"
           >
             <Icon name="folder" :size="11" />
-            Mostrar no Finder
+            Mostrar
+          </button>
+          <button
+            v-if="!running"
+            type="button"
+            class="vd-btn-ghost h-7 px-2.5 text-[10px] text-danger-400/80 hover:text-danger-400"
+            @click="emit('remove', download.id)"
+          >
+            <Icon name="trash" :size="11" />
+            Remover
           </button>
         </div>
       </div>

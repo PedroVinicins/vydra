@@ -67,7 +67,13 @@ Página em tamanho de janela, acessível em `manager.html`.
 
 ### Downloads
 
-Quatro cartões de estatística, fila ativa e histórico da sessão. Usa `DownloadCard` com URL e ações.
+Quatro cartões de estatística e três partições:
+
+1. **Retomar ou reiniciar** (`paused`, `interrupted`, `restart_required`): mostra o motivo real (`resumeReason`/`error`) e oferece **Retomar** somente quando `resumeSupported !== false`, além de **Reiniciar** e **Remover**.
+2. **Fila e downloads ativos** (`queued`, `preparing`, `downloading`, `processing`, `resuming`): progresso, velocidade e ETA reais; oferece **Pausar** e **Cancelar**.
+3. **Histórico desta sessão** (`completed`, `failed`, `cancelled`): **Mostrar** (arquivo concluído), **Reiniciar** e **Remover**.
+
+`DownloadCard` não inventa progresso: downloads parados mostram bytes já baixados e a tentativa (`attempt`), sem velocidade/ETA. O chip de estado usa os rótulos de `format.ts` (`Pausado`, `Interrompido`, `Precisa reiniciar`, `Retomando` etc.).
 
 ### Histórico
 
@@ -77,7 +83,9 @@ Lista compacta com:
 - título e chip de estado;
 - caminho ou URL truncados no meio;
 - tamanho e data;
-- ações de Finder e remoção em dois cliques.
+- ações de Finder/Explorer e remoção em dois cliques.
+
+O histórico completo (`GET_HISTORY`) é separado dos downloads vivos; entradas finais antigas permanecem mesmo quando o host não as devolve em `GET_DOWNLOAD_STATUS`.
 
 ### Configurações
 

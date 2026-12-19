@@ -2,7 +2,8 @@
 
 ## Requisitos
 
-- macOS (validado) com Google Chrome 110 ou superior.
+- macOS 12+ (validado) ou Windows 10/11 x64 (implementado; veja [windows-installation.md](windows-installation.md)) com Google Chrome 110 ou superior.
+- Linux compila e passa nos testes, mas não tem instalador validado.
 - Node.js 20+ e npm.
 - Rust estável (`rustup`) para compilar o host.
 - `yt-dlp` instalado.
@@ -21,7 +22,7 @@ yt-dlp --version
 ffmpeg -version
 ```
 
-O host também procura binários em `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin` e no `PATH` herdado do Chrome.
+O host também procura binários em `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin` e no `PATH` herdado do Chrome. No Windows, a descoberta cobre a pasta do host, `%LOCALAPPDATA%\VideoDownloader\bin`, scoop, pyenv-win, WinGet Links, Chocolatey e `PATH` — veja [windows-installation.md](windows-installation.md).
 
 ## 1. Compilar a extensão
 
@@ -83,6 +84,10 @@ Opções auxiliares:
 ./scripts/install-macos.sh --uninstall
 ```
 
+### Windows
+
+Em PowerShell, use `native/scripts/install-windows.ps1 <ID>`; ele compila/copia o host, grava o manifesto em `%LOCALAPPDATA%\VideoDownloader\manifests` e cria a chave HKCU do Chrome. Passo a passo completo em [windows-installation.md](windows-installation.md).
+
 ## 4. Reiniciar o Chrome
 
 Feche **todas** as janelas do Chrome e abra novamente. Manifestos de Native Messaging são lidos na inicialização do navegador.
@@ -133,8 +138,16 @@ cd native
 ./scripts/install-macos.sh --uninstall
 ```
 
-3. Opcionalmente remova os dados locais:
-   - configuração e banco: `~/Library/Application Support/VideoDownloader/`
-   - downloads: a pasta configurada (padrão `~/Downloads/VideoDownloader/`)
+No Windows:
 
-A remoção do host não apaga configuração, banco nem arquivos baixados.
+```powershell
+cd native\scripts
+.\uninstall-windows.ps1
+```
+
+3. Opcionalmente remova os dados locais:
+   - macOS: `~/Library/Application Support/VideoDownloader/`
+   - Windows: `%LOCALAPPDATA%\VideoDownloader\`
+   - downloads: a pasta configurada (padrão `~/Downloads/VideoDownloader/` ou `%USERPROFILE%\Downloads\VideoDownloader`)
+
+A remoção do host não apaga configuração, banco nem arquivos baixados. No Windows, os workers ativos devem terminar ou ser encerrados antes da remoção do executável.

@@ -4,11 +4,11 @@ O host é o executável `video-downloader-host`, escrito em Rust (edition 2021) 
 
 ## Inicialização
 
-1. Resolve o diretório de configuração (`VD_CONFIG_DIR` ou `~/Library/Application Support/VideoDownloader` no macOS).
+1. Resolve o diretório de configuração (`VD_CONFIG_DIR` ou o padrão do SO; veja [architecture.md](architecture.md)).
 2. Carrega `config.json`; se estiver corrompido, preserva o original e recria os padrões.
 3. Abre `history.sqlite3`; se falhar, usa um banco em memória e registra aviso no stderr.
-4. Marca downloads ativos remanescentes como interrompidos.
-5. Inicia uma thread de escrita de eventos.
+4. Executa `recover_startup()`: reconcilia workers vivos, recupera `.part` quando possível e inicia downloads pendentes.
+5. Inicia a thread de escrita de eventos e o monitor periódico.
 6. Lê envelopes do stdin em loop e processa cada um em uma thread própria.
 7. Encerra ao receber EOF no stdin.
 
@@ -21,34 +21,37 @@ O host é o executável `video-downloader-host`, escrito em Rust (edition 2021) 
 | `protocol.rs` | Envelopes e payloads |
 | `framing.rs` | Leitura/escrita dos 4 bytes de tamanho |
 | `config.rs` | Configuração JSON, normalização, gravação atômica |
-| `paths.rs` | Diretórios, `~`, resolução de binários |
+| `platform.rs` | Diretórios por SO, descoberta de binários, spawn/kill, registro do host |
+| `paths.rs` | `~`/`%VAR%`, contenção de caminhos, gravação atômica |
 | `deps.rs` | Verificação de yt-dlp/FFmpeg |
 | `url_policy.rs` | Validação de URL e SSRF |
 | `formats.rs` | Parser do `-J`, qualidades, allowlists |
 | `ytdlp.rs` | Args de extração/download, progresso, erros amigáveis |
 | `process.rs` | Execução de processos com timeout e captura de saída |
-| `manager.rs` | Fila, concorrência, cancelamento, progresso |
-| `history.rs` | SQLite |
+| `manager.rs` | Fila, concorrência, recuperação, pause/resume/restart/remove, monitor |
+| `history.rs` | SQLite schema v2, migrações e transições |
+| `worker.rs` | Processo destacado `--worker`, lock e ciclo do yt-dlp |
+| `state.rs` | Máquina de estados |
 
 ## Concorrência
 
 - Uma thread por requisição recebida. O loop principal nunca bloqueia em operações longas.
-- O `Manager` guarda tarefas em `Mutex<HashMap<...>>`; cada tarefa tem `status`, flag de cancelamento e processo filho.
-- Vaga de download controlada por `Mutex<usize>` + `Condvar`, com limite de 1 a 6.
+- O `Manager` mantém em memória apenas os `Child` que ele mesmo iniciou, um conjunto de spawns em andamento e o último snapshot emitido. O estado durável fica no SQLite.
+- O agendador (`pump`) respeita `maxConcurrentDownloads` (1 a 6) e só inicia linhas `queued`/`resuming` sem worker vivo.
+- O monitor roda a cada ~700 ms: reaping de filhos, detecção de workers órfãos, auto-retomada, agendamento, emissão de eventos e limpeza de paradas concluídas.
 - Um canal `mpsc` envia eventos para uma thread escritora que serializa o acesso ao stdout com `Mutex`.
 - Respostas e eventos compartilham o mesmo writer, portanto nunca se intercalam no nível de bytes.
 
 ## Cancelamento
 
-`CANCEL_DOWNLOAD`:
+`CANCEL_DOWNLOAD` (e `PAUSE_DOWNLOAD`):
 
-1. marca a tarefa como cancelada;
-2. se houver processo filho, chama `kill()`;
-3. define estado `cancelled` com a mensagem “Cancelado pelo usuário.”;
-4. emite `DOWNLOAD_STATE`;
-5. o worker verifica a flag antes de iniciar, depois de criar o processo e a cada linha de stdout.
+1. grava `cancelled`/`paused` e `stop_requested` no SQLite **antes** de encerrar o processo;
+2. encerra a árvore do worker (`SIGTERM` no grupo no Unix; `taskkill /T /F` no Windows);
+3. mantém `stop_requested` até o monitor confirmar que o PID morreu; só então limpa PID/flag;
+4. o worker também observa a flag e encerra o yt-dlp.
 
-Estados terminais são protegidos: um evento tardio de progresso não reabre um download cancelado. Isso foi coberto por teste automatizado após um bug real de corrida na fila.
+Estados terminais são protegidos: um evento tardio de progresso não reabre um download cancelado. Isso é coberto por testes automatizados e pelo teste de fumaça.
 
 ## Timeouts
 
@@ -56,7 +59,7 @@ Estados terminais são protegidos: um evento tardio de progresso não reabre um 
 | --- | --- |
 | Extração (`yt-dlp -J`) | 120 s |
 | Verificação de binário | 10 s |
-| Download | Sem timeout total; controlado pelo usuário via cancelamento |
+| Download | Sem timeout total; controlado pelo usuário via pausa/cancelamento |
 
 Downloads podem ser longos; não há limite rígido de duração, mas o processo pode ser encerrado a qualquer momento pelo cancelamento ou pelo fim do host.
 
@@ -67,12 +70,20 @@ video-downloader-host --version
 video-downloader-host --check
 video-downloader-host --extract https://example.com/video
 video-downloader-host --print-manifest <ID_DA_EXTENSAO>
+video-downloader-host --install-host <ID_DA_EXTENSAO>
+video-downloader-host --uninstall-host
+video-downloader-host --install-status
+video-downloader-host --worker <ID_DOWNLOAD>
 video-downloader-host --help
 ```
 
 - `--check`: imprime o relatório de dependências em JSON.
 - `--extract`: valida e executa a extração, imprimindo o JSON de `ExtractedInfo`.
 - `--print-manifest`: gera o JSON do manifesto Native Messaging para o ID informado.
+- `--install-host`: grava o manifesto no local da plataforma e, no Windows, cria a chave HKCU do Chrome.
+- `--uninstall-host`: remove manifesto/registro, preservando configuração, banco e downloads.
+- `--install-status`: diagnóstico em JSON (SO, manifesto, chave, binários).
+- `--worker`: uso interno; executa um download específico em processo destacado.
 
 A CLI é útil para diagnosticar sem abrir o Chrome.
 
@@ -106,13 +117,12 @@ O host não altera o ambiente global nem desativa verificação TLS.
 - Nada é escrito no stdout além dos envelopes do protocolo.
 - O Chrome descarta o stderr do host; para vê-lo, execute o binário manualmente no terminal.
 
-## Limitação: processo efêmero
+## Processo efêmero, downloads persistentes
 
 O host existe enquanto a porta Native Messaging estiver aberta. Se o Chrome suspender o service worker:
 
-- a porta fecha;
-- o host recebe EOF e finaliza;
-- downloads em andamento são interrompidos;
-- na próxima conexão, a extensão marca tarefas desconhecidas como falhas.
+- a porta fecha e o host recebe EOF e finaliza;
+- os **workers** de download continuam, pois são processos destacados;
+- ao reconectar, a extensão chama `GET_DOWNLOAD_STATUS` e reconstrói o estado a partir do SQLite.
 
-Um daemon separado com fila persistente é considerado no [roadmap](17-roadmap.md), mas não faz parte da 0.2.0.
+Os workers terminam sozinhos ao concluir, falhar, pausar ou cancelar. Não há daemon permanente; veja [download-resume.md](download-resume.md).

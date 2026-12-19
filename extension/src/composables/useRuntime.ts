@@ -1,5 +1,11 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { isDownloadStatus, isTerminalState, type DownloadStatus } from '../shared/protocol'
+import {
+  isDownloadStatus,
+  isRunningState,
+  isTerminalState,
+  needsAttention,
+  type DownloadStatus
+} from '../shared/protocol'
 import {
   mergeDownload,
   type ConnectionState,
@@ -22,6 +28,12 @@ export function useRuntime() {
   const connecting = computed(() => state.value.connection.state === 'connecting')
   const activeDownloads = computed(() =>
     state.value.downloads.filter((download) => !isTerminalState(download.state))
+  )
+  const runningDownloads = computed(() =>
+    state.value.downloads.filter((download) => isRunningState(download.state))
+  )
+  const attentionDownloads = computed(() =>
+    state.value.downloads.filter((download) => needsAttention(download.state))
   )
   const finishedDownloads = computed(() =>
     state.value.downloads.filter((download) => isTerminalState(download.state))
@@ -48,6 +60,16 @@ export function useRuntime() {
     }
     if (record.type === 'VD_EVENT' && isDownloadStatus(record.payload)) {
       applyDownload(record.payload)
+      return
+    }
+    if (record.type === 'VD_DOWNLOAD_REMOVED') {
+      const id = (record.payload as { id?: unknown } | undefined)?.id
+      if (typeof id === 'string') {
+        state.value = {
+          ...state.value,
+          downloads: state.value.downloads.filter((download) => download.id !== id)
+        }
+      }
       return
     }
     if (record.type === 'VD_CONNECTION' && record.connection) {
@@ -98,6 +120,8 @@ export function useRuntime() {
     connected,
     connecting,
     activeDownloads,
+    runningDownloads,
+    attentionDownloads,
     finishedDownloads,
     connectionError,
     connectingManually,

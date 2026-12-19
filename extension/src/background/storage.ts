@@ -16,6 +16,15 @@ export async function loadStoredDownloads(): Promise<DownloadStatus[]> {
           typeof (item as DownloadStatus).id === 'string' &&
           typeof (item as DownloadStatus).title === 'string'
       )
+      // Preenche campos adicionados depois (cache criado por versões antigas).
+      .map((item) => ({
+        ...item,
+        downloadDir: item.downloadDir ?? null,
+        tempPath: item.tempPath ?? null,
+        resumeSupported: item.resumeSupported ?? null,
+        resumeReason: item.resumeReason ?? null,
+        attempt: item.attempt ?? 1
+      }))
       .slice(0, MAX_STORED)
   } catch {
     return []

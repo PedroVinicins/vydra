@@ -78,3 +78,9 @@ características:
 - O histórico é atualizado em transições de estado, não a cada linha de progresso, reduzindo I/O.
 - A extensão reconcilia o cache local com `GET_DOWNLOAD_STATUS` após reconectar.
 - Falha de abertura do banco é registrada no stderr e não impede downloads.
+
+## Atualização — schema v2 (retomada P0)
+
+O SQLite deixou de ser apenas histórico e passou a ser a **fonte de verdade** do estado de retomada. O schema v2 acrescenta colunas de progresso, caminho parcial, PID do worker, lock lógico (`stop_requested`/`stop_state`), tentativa e metadados de `Range`, com migração idempotente via `ALTER TABLE` e `PRAGMA user_version = 2`.
+
+`mark_stale_as_failed` foi substituído por `recover_stalled`/`recover_crashed`, que preservam `.part` e não marcam tudo como falho. Detalhes em [11-historico.md](../11-historico.md) e [download-states.md](../download-states.md).

@@ -1,5 +1,7 @@
 # 16 — Solução de problemas
 
+Para problemas específicos do host no Windows (registro HKCU, `Native host has exited`, MSVC/Defender, yt-dlp/FFmpeg), veja [windows-troubleshooting.md](windows-troubleshooting.md).
+
 ## Primeiro diagnóstico
 
 Execute no terminal:
@@ -229,11 +231,12 @@ O FFmpeg pode estar mesclando ou convertendo. Se demorar demais:
 - cancele e tente uma qualidade progressiva (sem merge);
 - verifique espaço em disco.
 
-## O arquivo não aparece no Finder
+## O arquivo não aparece no Finder/Explorer
 
-- O botão só aparece para downloads `completed` com `filePath`.
+- O botão **Mostrar** só aparece para downloads `completed` com `filePath`.
 - O arquivo pode ter sido movido/apagado; o host retorna `NOT_FOUND`.
 - Para o histórico, o botão fica desabilitado quando não há caminho.
+- No Windows, o host usa `explorer /select,<caminho>`; se o Explorer estiver em outro processo/usuário, pode não abrir.
 
 ## Histórico sumiu após reiniciar
 
@@ -241,13 +244,22 @@ O FFmpeg pode estar mesclando ou convertendo. Se demorar demais:
 - Verifique permissões em `~/Library/Application Support/VideoDownloader/`.
 - O arquivo pode ter sido removido manualmente.
 
-## Download marcado como interrompido
+## Download interrompido, pausado ou “precisa reiniciar”
 
-Ao reiniciar, o host marca linhas ativas como `failed` com a mensagem:
+Ao reiniciar, o host **não** marca tudo como falho. Ele reconcilia o SQLite com os processos reais:
 
-> Download interrompido por reinício do host. Verifique o arquivo na pasta de destino.
+- `interrupted` + arquivo parcial + `Range`: o download é retomado automaticamente (`resuming`);
+- `restart_required`: o servidor recusou `Range` ou não há parcial utilizável; use **Reiniciar**;
+- `paused`: permanece pausado até você clicar **Retomar**;
+- `cancelled`: nunca é recuperado; use **Reiniciar** para baixar de novo.
 
-Isso é esperado: o processo do yt-dlp não sobrevive ao encerramento do host. Verifique se um arquivo parcial ou completo ficou na pasta. Não há retomada automática.
+Se o download ficar preso em `preparing`/`resuming`, confira se há worker vivo:
+
+```bash
+ps aux | grep video-downloader-host
+```
+
+Feche o Chrome, encerre workers órfãos e reabra. O lock em `locks/<id>.lock` é liberado pelo SO quando o processo morre. Detalhes em [download-resume.md](download-resume.md).
 
 ## Configuração inválida ou corrompida
 
@@ -267,7 +279,13 @@ cat "$HOME/Library/Application Support/VideoDownloader/config.json"
 
 ## O popup fecha e o download para
 
-O host depende da porta Native Messaging. Se o Chrome suspender o service worker, a porta cai e o host encerra. Mantenha o Chrome ativo e evite períodos longos com o navegador suspenso. O gerenciador em aba separada não impede a suspensão.
+Não deveria: o host pode encerrar quando a porta Native Messaging cai, mas o **worker** do download é um processo destacado e continua. Ao reabrir o popup/gerenciador, o estado é reconstruído do SQLite.
+
+Se o download realmente parar:
+
+- verifique se o worker foi encerrado junto com o Chrome (política corporativa/Job Object no Windows);
+- confirme que o servidor aceita `Range`; sem isso, o progresso pode recomeçar;
+- veja `interrupted`/`restart_required` e use **Retomar**/**Reiniciar**.
 
 ## Conflito de porta / host antigo
 

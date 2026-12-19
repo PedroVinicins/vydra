@@ -145,9 +145,11 @@ async function ensureConnected(): Promise<void> {
 }
 
 /**
- * Após (re)conectar, sincroniza tarefas ativas. O host não sobrevive ao
- * encerramento do service worker; tarefas que ele não conhece são marcadas
- * como interrompidas em vez de ficarem eternamente "baixando".
+ * Após (re)conectar, sincroniza o cache com o host. O SQLite do host agora é a
+ * fonte de verdade: downloads desconhecidos que ainda estavam "ativos" no cache
+ * local foram removidos (ou pertencem a outro perfil) e saem da lista, em vez
+ * de serem marcados como falhos — o worker pode continuar rodando mesmo sem o
+ * Chrome aberto.
  */
 async function reconcileWithHost(): Promise<void> {
   try {
@@ -162,21 +164,12 @@ async function reconcileWithHost(): Promise<void> {
       broadcast({ type: 'VD_EVENT', event: 'DOWNLOAD_STATE', payload: item })
     }
 
-    const now = Date.now()
     for (const local of [...downloads.values()]) {
       if (isTerminalState(local.state)) continue
       if (hostIds.has(local.id)) continue
-      const failed: DownloadStatus = {
-        ...local,
-        state: 'failed',
-        error:
-          'A sessão do aplicativo local foi encerrada antes de concluir. Verifique a pasta de downloads.',
-        speedBytesPerSecond: null,
-        etaSeconds: null,
-        updatedAt: now
-      }
-      downloads.set(local.id, failed)
-      broadcast({ type: 'VD_EVENT', event: 'DOWNLOAD_STATE', payload: failed })
+      // Não existe mais no host: descarta silenciosamente.
+      downloads.delete(local.id)
+      broadcast({ type: 'VD_DOWNLOAD_REMOVED', payload: { id: local.id } })
     }
     await persistNow()
   } catch (error) {
@@ -231,7 +224,13 @@ function timeoutFor(command: string): number {
 }
 
 function applyCommandResult(command: string, payload: unknown): void {
-  if (command === Commands.StartDownload || command === Commands.CancelDownload) {
+  if (
+    command === Commands.StartDownload ||
+    command === Commands.CancelDownload ||
+    command === Commands.PauseDownload ||
+    command === Commands.ResumeDownload ||
+    command === Commands.RestartDownload
+  ) {
     const result = payload as StartDownloadResult
     if (isDownloadStatus(result?.download)) {
       downloads.set(result.download.id, result.download)
@@ -273,6 +272,14 @@ async function handleApi(command: string, payload: unknown): Promise<UiApiRespon
     await ensureHydrated()
     const result = await execute(command, payload ?? {})
     applyCommandResult(command, result)
+    if (command === Commands.RemoveDownload) {
+      const id = isRecord(payload) && typeof payload.downloadId === 'string' ? payload.downloadId : null
+      if (id) {
+        downloads.delete(id)
+        broadcast({ type: 'VD_DOWNLOAD_REMOVED', payload: { id } })
+        await persistNow()
+      }
+    }
     if (connection.state !== 'connected') {
       connection = { state: 'connected', error: null, hostVersion: connection.hostVersion }
       broadcastConnection()

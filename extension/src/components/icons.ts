@@ -1,5 +1,6 @@
 export type IconName =
   | 'play'
+  | 'pause'
   | 'download'
   | 'link'
   | 'settings'
@@ -21,6 +22,7 @@ export type IconName =
 
 export const ICON_PATHS: Record<IconName, string[]> = {
   play: ['M8 5.3v13.4L19 12 8 5.3Z'],
+  pause: ['M9 5v14', 'M15 5v14'],
   download: ['M12 3v12', 'm7.5 11 4.5 4.5L16.5 11', 'M4.5 20.5h15'],
   link: [
     'M10.5 13.5a5 5 0 0 0 7.1 0l1.9-1.9a5 5 0 0 0-7.1-7.1l-1.1 1.1',

@@ -17,6 +17,8 @@ export type ErrorCode =
   | 'NOT_FOUND'
   | 'CONFIG_ERROR'
   | 'HISTORY_ERROR'
+  | 'CONFLICT'
+  | 'NOT_RESUMABLE'
   | 'INTERNAL'
   // Erros gerados no lado da extensão:
   | 'HOST_UNAVAILABLE'
@@ -55,9 +57,13 @@ export type DownloadState =
   | 'preparing'
   | 'downloading'
   | 'processing'
+  | 'paused'
+  | 'interrupted'
+  | 'resuming'
+  | 'restart_required'
   | 'completed'
-  | 'cancelled'
   | 'failed'
+  | 'cancelled'
 
 export interface DownloadStatus {
   id: string
@@ -75,6 +81,15 @@ export interface DownloadStatus {
   selector: string
   container: string | null
   audioFormat: string | null
+  /** Pasta usada na criação; pode diferir da configuração atual. */
+  downloadDir: string | null
+  /** Arquivo temporário conhecido (`.part` ou fragmento). */
+  tempPath: string | null
+  /** `true` retomável, `false` exige reinício, `null` ainda não avaliado. */
+  resumeSupported: boolean | null
+  resumeReason: string | null
+  /** Tentativa atual, começa em 1 e aumenta a cada reinício. */
+  attempt: number
   error: string | null
   createdAt: number
   updatedAt: number
@@ -203,6 +218,10 @@ export const Commands = {
   ExtractInfo: 'EXTRACT_INFO',
   StartDownload: 'START_DOWNLOAD',
   CancelDownload: 'CANCEL_DOWNLOAD',
+  PauseDownload: 'PAUSE_DOWNLOAD',
+  ResumeDownload: 'RESUME_DOWNLOAD',
+  RestartDownload: 'RESTART_DOWNLOAD',
+  RemoveDownload: 'REMOVE_DOWNLOAD',
   GetDownloadStatus: 'GET_DOWNLOAD_STATUS',
   GetHistory: 'GET_HISTORY',
   DeleteHistory: 'DELETE_HISTORY',
@@ -245,6 +264,10 @@ const DOWNLOAD_STATES: ReadonlySet<string> = new Set([
   'preparing',
   'downloading',
   'processing',
+  'paused',
+  'interrupted',
+  'resuming',
+  'restart_required',
   'completed',
   'cancelled',
   'failed'
@@ -256,10 +279,47 @@ export function isDownloadState(value: unknown): value is DownloadState {
 
 const TERMINAL_STATES: ReadonlySet<string> = new Set(['completed', 'cancelled', 'failed'])
 
+/** Estados finais: não mudam mais automaticamente. */
 export function isTerminalState(state: DownloadState): boolean {
   return TERMINAL_STATES.has(state)
 }
 
+/** Estados em que um worker real está trabalhando (ou prestes a). */
+const RUNNING_STATES: ReadonlySet<string> = new Set([
+  'queued',
+  'preparing',
+  'downloading',
+  'processing',
+  'resuming'
+])
+
+export function isRunningState(state: DownloadState): boolean {
+  return RUNNING_STATES.has(state)
+}
+
+/** Estados parados que exigem uma decisão do usuário. */
+const ATTENTION_STATES: ReadonlySet<string> = new Set([
+  'paused',
+  'interrupted',
+  'restart_required'
+])
+
+export function needsAttention(state: DownloadState): boolean {
+  return ATTENTION_STATES.has(state)
+}
+
+/** Qualquer estado não final, incluindo os que exigem atenção. */
 export function isActiveState(state: DownloadState): boolean {
   return !isTerminalState(state)
+}
+
+/** `paused` e `interrupted` podem ser retomados sem baixar tudo de novo. */
+export function canResumeState(status: DownloadStatus): boolean {
+  if (status.resumeSupported === false) return false
+  return status.state === 'paused' || status.state === 'interrupted'
+}
+
+/** Reiniciar é permitido em qualquer estado inativo. */
+export function canRestartState(state: DownloadState): boolean {
+  return !isRunningState(state)
 }

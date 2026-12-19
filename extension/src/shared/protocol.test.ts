@@ -1,16 +1,24 @@
 import { describe, expect, it } from 'vitest'
 import {
+  canRestartState,
+  canResumeState,
   isDownloadState,
   isDownloadStatus,
   isEventEnvelope,
   isResponseEnvelope,
+  isRunningState,
   isTerminalState,
+  needsAttention,
   Commands,
   type DownloadStatus
 } from './protocol'
 import { mergeDownload, sortDownloads } from './runtime'
 
-function download(id: string, createdAt: number, state: DownloadStatus['state'] = 'queued'): DownloadStatus {
+function download(
+  id: string,
+  createdAt: number,
+  state: DownloadStatus['state'] = 'queued'
+): DownloadStatus {
   return {
     id,
     url: `https://example.com/${id}.mp4`,
@@ -27,6 +35,11 @@ function download(id: string, createdAt: number, state: DownloadStatus['state'] 
     selector: 'best',
     container: 'mp4',
     audioFormat: null,
+    downloadDir: null,
+    tempPath: null,
+    resumeSupported: null,
+    resumeReason: null,
+    attempt: 1,
     error: null,
     createdAt,
     updatedAt: createdAt
@@ -44,11 +57,23 @@ describe('guardas de protocolo', () => {
     expect(isEventEnvelope('EVENT')).toBe(false)
   })
 
-  it('valida estados e status de download', () => {
-    for (const state of ['queued', 'preparing', 'downloading', 'processing', 'completed', 'cancelled', 'failed']) {
+  it('valida todos os estados de download', () => {
+    for (const state of [
+      'queued',
+      'preparing',
+      'downloading',
+      'processing',
+      'paused',
+      'interrupted',
+      'resuming',
+      'restart_required',
+      'completed',
+      'cancelled',
+      'failed'
+    ]) {
       expect(isDownloadState(state), state).toBe(true)
     }
-    expect(isDownloadState('paused')).toBe(false)
+    expect(isDownloadState('desconhecido')).toBe(false)
     expect(isDownloadState(undefined)).toBe(false)
 
     expect(isDownloadStatus(download('1', 1))).toBe(true)
@@ -56,12 +81,43 @@ describe('guardas de protocolo', () => {
     expect(isDownloadStatus({ id: '1' })).toBe(false)
   })
 
-  it('identifica estados terminais', () => {
+  it('classifica estados em execução, atenção e terminais', () => {
+    expect(isRunningState('queued')).toBe(true)
+    expect(isRunningState('resuming')).toBe(true)
+    expect(isRunningState('paused')).toBe(false)
+    expect(isRunningState('completed')).toBe(false)
+
+    expect(needsAttention('paused')).toBe(true)
+    expect(needsAttention('interrupted')).toBe(true)
+    expect(needsAttention('restart_required')).toBe(true)
+    expect(needsAttention('downloading')).toBe(false)
+
     expect(isTerminalState('completed')).toBe(true)
     expect(isTerminalState('cancelled')).toBe(true)
     expect(isTerminalState('failed')).toBe(true)
     expect(isTerminalState('downloading')).toBe(false)
     expect(isTerminalState('queued')).toBe(false)
+    expect(isTerminalState('interrupted')).toBe(false)
+  })
+
+  it('só permite retomar quando o arquivo parcial é utilizável', () => {
+    expect(canResumeState({ ...download('1', 1, 'paused'), resumeSupported: true })).toBe(true)
+    expect(canResumeState({ ...download('1', 1, 'paused'), resumeSupported: null })).toBe(true)
+    expect(canResumeState({ ...download('1', 1, 'paused'), resumeSupported: false })).toBe(false)
+    expect(canResumeState({ ...download('1', 1, 'interrupted'), resumeSupported: true })).toBe(true)
+    expect(canResumeState(download('1', 1, 'downloading'))).toBe(false)
+    expect(canResumeState(download('1', 1, 'restart_required'))).toBe(false)
+    expect(canResumeState(download('1', 1, 'completed'))).toBe(false)
+  })
+
+  it('permite reiniciar apenas quando não há worker ativo', () => {
+    expect(canRestartState('completed')).toBe(true)
+    expect(canRestartState('failed')).toBe(true)
+    expect(canRestartState('cancelled')).toBe(true)
+    expect(canRestartState('paused')).toBe(true)
+    expect(canRestartState('restart_required')).toBe(true)
+    expect(canRestartState('downloading')).toBe(false)
+    expect(canRestartState('resuming')).toBe(false)
   })
 
   it('mantém os nomes de comandos exigidos pelo host', () => {
@@ -71,6 +127,10 @@ describe('guardas de protocolo', () => {
     expect(Commands.ExtractInfo).toBe('EXTRACT_INFO')
     expect(Commands.StartDownload).toBe('START_DOWNLOAD')
     expect(Commands.CancelDownload).toBe('CANCEL_DOWNLOAD')
+    expect(Commands.PauseDownload).toBe('PAUSE_DOWNLOAD')
+    expect(Commands.ResumeDownload).toBe('RESUME_DOWNLOAD')
+    expect(Commands.RestartDownload).toBe('RESTART_DOWNLOAD')
+    expect(Commands.RemoveDownload).toBe('REMOVE_DOWNLOAD')
     expect(Commands.GetDownloadStatus).toBe('GET_DOWNLOAD_STATUS')
     expect(Commands.GetHistory).toBe('GET_HISTORY')
   })

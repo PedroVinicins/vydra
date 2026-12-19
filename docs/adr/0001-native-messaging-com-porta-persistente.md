@@ -1,6 +1,6 @@
 # ADR 0001 — Porta Native Messaging persistente e host em Rust
 
-- **Status:** aceito
+- **Status:** aceito, estendido pela retomada P0
 - **Data:** 2026-12
 - **Contexto da versão:** 0.2.0
 
@@ -69,3 +69,14 @@ O produto precisa de progresso incremental, cancelamento, fila, concorrência e 
 - Extensão marca downloads desconhecidos como falhos após reconexão.
 - Testes cobrem cancelamento, fila e não ressurreição de estado terminal.
 - O [roadmap](../17-roadmap.md) registra a evolução para daemon/fila persistente.
+
+## Atualização — retomada de downloads (P0)
+
+A decisão da porta persistente continua válida, mas o ciclo de vida mudou:
+
+- cada download roda em um **worker destacado** (`--worker <id>`), fora do processo do host;
+- o estado vive no SQLite (schema v2), não em memória;
+- quando o Chrome fecha ou o host encerra, os workers continuam e o host seguinte reconcilia o banco;
+- a inicialização **não** marca downloads órfãos como `failed`: aplica `interrupted`/`restart_required` e retoma automaticamente quando há parcial e `Range`.
+
+Assim, as consequências negativas acima (“downloads ativos são interrompidos” e “reconexão pode marcar downloads como falhos”) descrevem apenas a versão 0.2.0 original. O modelo atual está em [download-resume.md](../download-resume.md) e [10-gerenciador-de-downloads.md](../10-gerenciador-de-downloads.md).

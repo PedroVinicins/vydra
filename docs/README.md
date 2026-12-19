@@ -1,10 +1,23 @@
 # Documentação — Video Downloader
 
-Extensão pessoal para Chrome (macOS) que baixa vídeos e áudios com `yt-dlp` e FFmpeg executados localmente por um host nativo em Rust. Este diretório documenta o código da versão **0.2.0** e não descreve recursos que ainda não existem.
+Extensão para Chrome (macOS e Windows x64) que baixa vídeos e áudios com `yt-dlp` e FFmpeg executados localmente por um host nativo em Rust. Este diretório documenta o código da versão **0.2.0** (com as mudanças de retomada e Windows ainda não lançadas, descritas em [changelog.md](changelog.md)) e não descreve recursos que não existem.
 
 > Uso pretendido: conteúdo próprio ou para o qual você tem autorização. O projeto não contorna DRM, paywall, autenticação ou controles de acesso.
 
 ## Comece por aqui
+
+| Documento | Conteúdo |
+| --- | --- |
+| [Arquitetura](architecture.md) | Componentes, workers, fonte de verdade, fluxo e diretórios por SO |
+| [Retomada de downloads](download-resume.md) | Como sobrevive a queda do Chrome, reboot, `.part` e falta de `Range` |
+| [Estados de download](download-states.md) | Máquina de estados, ações da UI e regras de recuperação |
+| [Instalação no Windows](windows-installation.md) | Requisitos, instalador PowerShell, registro HKCU e atualização |
+| [Problemas no Windows](windows-troubleshooting.md) | Diagnóstico de host, yt-dlp, FFmpeg, workers e banco |
+| [Build](build.md) | Build local, macOS universal, Windows MSVC, CI e release |
+| [Testes](testing.md) | Suítes Rust/frontend, teste de fumaça e lacunas |
+| [Changelog](changelog.md) | Mudanças da retomada, Windows e correções |
+
+## Referência numerada
 
 | Documento | Conteúdo |
 | --- | --- |
@@ -36,5 +49,6 @@ Extensão pessoal para Chrome (macOS) que baixa vídeos e áudios com `yt-dlp` e
 
 - **Implementado** descreve o que está no código atual.
 - **Limitação** descreve um comportamento conhecido que não é resolvido nesta versão.
+- **Não validado** indica implementação sem teste real em determinada plataforma (hoje: Windows sem validação manual).
 - **Roadmap** descreve trabalho futuro, sem promessa de prazo.
 - Caminhos de exemplo usam `~/` ou variáveis; nenhum caminho pessoal é embutido no código.

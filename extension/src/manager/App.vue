@@ -49,6 +49,7 @@ const NAV: NavItem[] = [
 const view = ref<View>('downloads')
 const {
   state: runtime,
+  runningDownloads,
   activeDownloads,
   connectionError,
   connectingManually,
@@ -191,7 +192,7 @@ onMounted(async () => {
         <DownloadsView
           v-if="view === 'downloads'"
           :downloads="runtime.downloads"
-          :active-count="activeDownloads.length"
+          :active-count="runningDownloads.length"
           :connected="connected"
           @refresh="refreshAll"
         />

@@ -132,3 +132,107 @@ jobs:
             release-assets/vydra-extension-v${{ steps.version.outputs.version }}.zip
             release-assets/vydra-native-macos-universal-v${{ steps.version.outputs.version }}.zip
             release-assets/SHA256SUMS.txt
+
+  windows:
+    name: Windows x64 · testar, empacotar e anexar à release
+    needs: release
+    runs-on: windows-latest
+    steps:
+      - name: Obter código
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Configurar Rust estável (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Conferir tag e versões
+        id: version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Tag inválida: $RELEASE_TAG (esperado vX.Y.Z)" >&2
+            exit 1
+          fi
+          node - "$VERSION" <<'NODE'
+          const fs = require('node:fs')
+          const expected = process.argv[2]
+          const pkg = JSON.parse(fs.readFileSync('extension/package.json', 'utf8'))
+          const manifest = JSON.parse(fs.readFileSync('extension/public/manifest.json', 'utf8'))
+          const cargo = fs.readFileSync('native/Cargo.toml', 'utf8')
+          const cargoVersion = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1]
+          const versions = {
+            'extension/package.json': pkg.version,
+            'extension/public/manifest.json': manifest.version,
+            'native/Cargo.toml': cargoVersion,
+          }
+          for (const [file, version] of Object.entries(versions)) {
+            if (version !== expected) {
+              console.error(`${file}: ${version ?? 'versão não encontrada'} (release ${expected})`)
+              process.exitCode = 1
+            }
+          }
+          NODE
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Instalar dependências frontend
+        working-directory: extension
+        run: npm ci
+
+      - name: Build e testes frontend
+        working-directory: extension
+        run: |
+          npm run build
+          npm test
+
+      - name: Formatar, verificar e testar Rust
+        working-directory: native
+        run: |
+          cargo fmt --check
+          cargo check --locked
+          cargo test --locked
+
+      - name: Compilar host Windows x64
+        working-directory: native
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Empacotar artefato e checksum
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = 'release-assets\windows'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item 'target\x86_64-pc-windows-msvc\release\video-downloader-host.exe' $out
+          Copy-Item 'scripts\install-windows.ps1' $out
+          Copy-Item 'scripts\uninstall-windows.ps1' $out
+          $zip = "release-assets\vydra-native-windows-x64-v$env:VERSION.zip"
+          Compress-Archive -Path "$out\*" -DestinationPath $zip -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
+          "$hash  vydra-native-windows-x64-v$env:VERSION.zip" |
+            Out-File -Encoding ascii -FilePath 'release-assets\SHA256SUMS-windows.txt'
+          Get-Item $zip | Select-Object FullName, Length
+
+      - name: Anexar ao GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/vydra-native-windows-x64-v${{ steps.version.outputs.version }}.zip
+            release-assets/SHA256SUMS-windows.txt

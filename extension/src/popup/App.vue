@@ -21,7 +21,7 @@ type Tone = 'idle' | 'success' | 'error' | 'info'
 
 const {
   state: runtime,
-  activeDownloads,
+  runningDownloads,
   connectionError,
   connectingManually,
   reconnect,
@@ -619,7 +619,7 @@ onMounted(async () => {
         <div class="flex items-center justify-between px-0.5">
           <div class="flex items-center gap-2">
             <span class="vd-label">Downloads</span>
-            <span class="vd-chip">{{ activeDownloads.length }} ativos</span>
+            <span class="vd-chip">{{ runningDownloads.length }} ativos</span>
           </div>
           <button
             type="button"

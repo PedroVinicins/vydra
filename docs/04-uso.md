@@ -66,11 +66,11 @@ Não é permitido combinar contêiner de vídeo e conversão de áudio no mesmo 
 
 Os quatro downloads mais recentes aparecem no popup com:
 
-- estado (Aguardando, Preparando, Baixando, Processando, Concluído, Cancelado, Falhou);
-- barra de progresso e percentual;
-- bytes baixados/total, velocidade e ETA;
-- botão **Cancelar** para downloads ativos;
-- botão **Mostrar no Finder** para arquivos concluídos.
+- estado real (Aguardando, Preparando, Baixando, Processando, Retomando, Pausado, Interrompido, Precisa reiniciar, Concluído, Cancelado, Falhou);
+- barra de progresso e percentual apenas quando há progresso real;
+- bytes baixados/total, velocidade e ETA em execução; bytes parciais e tentativa quando parado;
+- motivo legível quando a retomada não é possível;
+- o gerenciador oferece as ações completas (pausar, retomar, reiniciar, cancelar, remover, mostrar).
 
 ## Gerenciador
 
@@ -79,15 +79,16 @@ Abra pelo botão no popup, pelo menu de opções da extensão ou diretamente em 
 ### Downloads
 
 - Contadores de ativos, concluídos, falhos e cancelados.
-- Fila e downloads ativos com cancelamento.
-- Histórico da sessão atual.
+- Partição **Retomar ou reiniciar** para `paused`, `interrupted` e `restart_required`, com motivo e ações coerentes.
+- Partição **Fila e downloads ativos** com progresso real, **Pausar** e **Cancelar**.
+- Histórico da sessão com **Mostrar**, **Reiniciar** e **Remover**.
 - Botão **Abrir pasta** para a pasta configurada.
 
 ### Histórico
 
 - Consulta `GET_HISTORY` com limite de 200 registros na UI (o host aceita até 500).
 - Filtro por título, URL ou caminho.
-- **Mostrar no Finder** para arquivos existentes.
+- **Mostrar no Finder/Explorer** para arquivos existentes.
 - Exclusão em dois cliques: o primeiro arma a confirmação, o segundo remove a linha do SQLite. **O arquivo nunca é apagado.**
 
 ### Configurações
@@ -102,7 +103,7 @@ Abra pelo botão no popup, pelo menu de opções da extensão ou diretamente em 
 
 - Versão do host, protocolo, sistema e arquitetura.
 - Dependências detectadas.
-- Limites conhecidos (DRM, MSE/blob, suspensão do service worker, runtime JavaScript).
+- Limites conhecidos (DRM, MSE/blob, retomada dependente de `Range`, runtime JavaScript, validação pendente no Windows).
 - Lista de códigos de erro.
 
 ## Mensagens de erro comuns
@@ -119,7 +120,7 @@ Abra pelo botão no popup, pelo menu de opções da extensão ou diretamente em 
 
 ## Boas práticas
 
-- Mantenha o popup aberto apenas durante a análise. Depois de iniciado, o download continua no host enquanto o service worker estiver vivo.
+- Mantenha o popup aberto apenas durante a análise. Depois de iniciado, o download roda em um worker destacado e continua mesmo se o Chrome ou o host fecharem; ao reabrir, o estado é reconstruído do SQLite.
 - Evite iniciar muitos downloads simultâneos em redes lentas; o padrão é 2.
 - Use a URL da página quando o player usar MSE/blob.
 - Não use o projeto para conteúdo protegido ou sem autorização.

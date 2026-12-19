@@ -4,7 +4,13 @@ import DownloadCard from '../components/DownloadCard.vue'
 import EmptyState from '../components/EmptyState.vue'
 import Icon from '../components/Icon.vue'
 import { apiRequest, errorMessage } from '../services/api'
-import { Commands, isTerminalState, type DownloadStatus } from '../shared/protocol'
+import {
+  Commands,
+  isRunningState,
+  isTerminalState,
+  needsAttention,
+  type DownloadStatus
+} from '../shared/protocol'
 
 const props = defineProps<{
   downloads: DownloadStatus[]
@@ -16,7 +22,8 @@ const emit = defineEmits<{ refresh: [] }>()
 
 const actionError = ref<string | null>(null)
 
-const active = computed(() => props.downloads.filter((item) => !isTerminalState(item.state)))
+const running = computed(() => props.downloads.filter((item) => isRunningState(item.state)))
+const attention = computed(() => props.downloads.filter((item) => needsAttention(item.state)))
 const finished = computed(() => props.downloads.filter((item) => isTerminalState(item.state)))
 const completed = computed(
   () => props.downloads.filter((item) => item.state === 'completed').length
@@ -28,14 +35,39 @@ const cancelled = computed(
   () => props.downloads.filter((item) => item.state === 'cancelled').length
 )
 
-async function cancel(id: string): Promise<void> {
+async function run(id: string, action: () => Promise<unknown>): Promise<void> {
   actionError.value = null
   try {
-    await apiRequest(Commands.CancelDownload, { downloadId: id })
+    await action()
     emit('refresh')
   } catch (error) {
     actionError.value = errorMessage(error)
   }
+}
+
+function cancel(id: string): Promise<void> {
+  return run(id, () => apiRequest(Commands.CancelDownload, { downloadId: id }))
+}
+
+function pause(id: string): Promise<void> {
+  return run(id, () => apiRequest(Commands.PauseDownload, { downloadId: id }))
+}
+
+function resume(id: string): Promise<void> {
+  return run(id, () => apiRequest(Commands.ResumeDownload, { downloadId: id }))
+}
+
+function restart(id: string): Promise<void> {
+  return run(id, () => apiRequest(Commands.RestartDownload, { downloadId: id }))
+}
+
+function remove(id: string): Promise<void> {
+  const confirmed = window.confirm(
+    'Remover este download do histórico? Arquivos temporários (.part) serão apagados; ' +
+      'o arquivo final, se existir, é preservado.'
+  )
+  if (!confirmed) return Promise.resolve()
+  return run(id, () => apiRequest(Commands.RemoveDownload, { downloadId: id, deleteFiles: true }))
 }
 
 async function open(id: string): Promise<void> {
@@ -63,7 +95,13 @@ async function openFolder(): Promise<void> {
       <div class="vd-panel px-3.5 py-3">
         <p class="vd-label">Em andamento</p>
         <p class="mt-1 text-[20px] font-semibold tabular-nums text-mist-100">
-          {{ active.length }}
+          {{ activeCount }}
+        </p>
+      </div>
+      <div class="vd-panel px-3.5 py-3">
+        <p class="vd-label">Precisam de atenção</p>
+        <p class="mt-1 text-[20px] font-semibold tabular-nums text-warning-400">
+          {{ attention.length }}
         </p>
       </div>
       <div class="vd-panel px-3.5 py-3">
@@ -73,13 +111,9 @@ async function openFolder(): Promise<void> {
         </p>
       </div>
       <div class="vd-panel px-3.5 py-3">
-        <p class="vd-label">Falharam</p>
-        <p class="mt-1 text-[20px] font-semibold tabular-nums text-danger-400">{{ failed }}</p>
-      </div>
-      <div class="vd-panel px-3.5 py-3">
-        <p class="vd-label">Cancelados</p>
-        <p class="mt-1 text-[20px] font-semibold tabular-nums text-mist-400">
-          {{ cancelled }}
+        <p class="vd-label">Falharam / cancelados</p>
+        <p class="mt-1 text-[20px] font-semibold tabular-nums text-danger-400">
+          {{ failed + cancelled }}
         </p>
       </div>
     </section>
@@ -91,6 +125,33 @@ async function openFolder(): Promise<void> {
       <Icon name="alert" :size="12" class="mt-0.5 shrink-0" />
       {{ actionError }}
     </div>
+
+    <section v-if="attention.length" class="space-y-2">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <h3 class="text-[12px] font-semibold text-mist-200">Retomar ou reiniciar</h3>
+          <span class="vd-chip-warning">{{ attention.length }}</span>
+        </div>
+      </div>
+      <p class="text-[10px] leading-relaxed text-mist-500">
+        Estes downloads foram pausados ou interrompidos. O arquivo parcial foi preservado quando
+        possível; retome para continuar de onde parou ou reinicie para baixar do zero.
+      </p>
+      <div class="space-y-2">
+        <DownloadCard
+          v-for="download in attention"
+          :key="download.id"
+          :download="download"
+          show-url
+          @pause="pause"
+          @resume="resume"
+          @restart="restart"
+          @cancel="cancel"
+          @remove="remove"
+          @open="open"
+        />
+      </div>
+    </section>
 
     <section class="space-y-2">
       <div class="flex items-center justify-between">
@@ -104,13 +165,17 @@ async function openFolder(): Promise<void> {
         </button>
       </div>
 
-      <div v-if="active.length" class="space-y-2">
+      <div v-if="running.length" class="space-y-2">
         <DownloadCard
-          v-for="download in active"
+          v-for="download in running"
           :key="download.id"
           :download="download"
           show-url
+          @pause="pause"
+          @resume="resume"
+          @restart="restart"
           @cancel="cancel"
+          @remove="remove"
           @open="open"
         />
       </div>
@@ -135,7 +200,11 @@ async function openFolder(): Promise<void> {
           :key="download.id"
           :download="download"
           show-url
+          @pause="pause"
+          @resume="resume"
+          @restart="restart"
           @cancel="cancel"
+          @remove="remove"
           @open="open"
         />
       </div>

@@ -1,19 +1,21 @@
 # 15 — Testes
 
-## Resumo da última execução
+Este documento complementa [testing.md](testing.md), que é a referência canônica e mais detalhada. Aqui ficam o histórico das suítes e as lacunas conhecidas.
+
+## Resumo da última execução local (macOS)
 
 | Suíte | Comando | Resultado |
 | --- | --- | --- |
-| Rust unitários/integração | `cargo test` | **83 passaram, 0 falharam** |
-| Frontend (módulos puros) | `npm test` (`vitest run`) | **33 passaram, 0 falharam** (4 arquivos) |
+| Rust unitários/integração | `cargo test` | **105 passaram, 0 falharam** |
+| Frontend (módulos puros) | `npm test` (`vitest run`) | **35 passaram, 0 falharam** (4 arquivos) |
 | Typecheck + build | `npm run build` | concluído |
-| Build release Rust | `cargo build --release` | concluído (binário ~2,7 MB) |
-| Teste de fumaça real | `python3 native/scripts/smoke-test.py` | concluído (download real) |
-| Teste de cancelamento | `python3 native/scripts/smoke-test-cancel.py` | concluído |
+| Retomada de ponta a ponta | `python3 native/scripts/smoke-test-resume.py` | **7 cenários aprovados** |
+| Teste de fumaça real | `python3 native/scripts/smoke-test.py` | executado em versões anteriores; requer rede/yt-dlp/FFmpeg |
+| Teste de cancelamento | `python3 native/scripts/smoke-test-cancel.py` | executado em versões anteriores |
+
+Não há resultados de Windows/Linux nesta tabela porque o ambiente local é macOS. O workflow do CI está configurado para executar `cargo test` nos três SOs; essa execução não foi verificada neste trabalho.
 
 ## Testes Rust
-
-Execute:
 
 ```bash
 cd native
@@ -22,30 +24,22 @@ cargo test
 
 Áreas cobertas:
 
-- **protocolo:** envelopes, camelCase, códigos em SCREAMING_SNAKE_CASE, defaults.
-- **framing:** leitura/escrita dos 4 bytes, mensagens vazias, limites.
-- **config:** normalização, concorrência, contêiner inválido, qualidade maliciosa, recuperação de JSON corrompido, gravação atômica.
-- **paths:** expansão de `~`, contenção de caminhos, resolução de executáveis, binário configurado inválido e ordem do `PATH` dos processos filhos (Homebrew/`/usr/local/bin` antes de `/usr/bin`).
-- **url_policy:** HTTP/HTTPS, credenciais, hosts locais, IPv4/IPv6 privados, DNS, rótulo único.
-- **formats:** parsing de `-J`, tolerância a avisos iniciais, qualidades, merge, áudio, arquivo direto sem resolução, allowlist de seletor/contêiner/áudio.
-- **ytdlp:** argumentos de download, áudio vs contêiner, marcadores de progresso, arquivo final, erros amigáveis (incluindo Python antigo no `PATH` do Chrome).
-- **history:** criação, upsert, listagem, paginação, exclusão, marcação de órfãos, banco em memória.
-- **manager:** fila, concorrência, cancelamento na fila/ativo, não ressurreição, liberação de vaga, `OPEN_LOCATION`, validações.
-- **host:** dispatch, PING, GET_VERSION, comando desconhecido, SET_CONFIG, URL bloqueada, manifesto.
+- **state:** todos os estados, transições automáticas, terminais, `can_user_resume`/`can_user_restart`.
+- **protocolo/framing:** envelopes, camelCase, códigos, limites, mensagens vazias.
+- **config:** normalização, concorrência, valores inválidos, recuperação de JSON corrompido, gravação atômica.
+- **paths/platform:** expansão de `~`/`%VAR%`, contenção de caminhos, descoberta de executáveis, manifesto, chave HKCU, diretórios por SO.
+- **url_policy:** HTTP/HTTPS, credenciais, hosts locais, IPv4/IPv6 privados, DNS.
+- **formats:** parsing de `-J`, qualidades, merge, áudio, allowlist.
+- **ytdlp:** argumentos seguros, `--continue --part`, marcadores `@@PROGRESS@@`/`@@DEST@@`/`@@FILE@@`, detecção de Range, erros amigáveis.
+- **history:** criação, deduplicação, migração de schema v2, transições condicionais, progresso, metadados de retomada, `reset_for_restart`, `stop_requested`.
+- **manager:** criação/deduplicação de linhas idênticas, cancelamento permanente de `queued`, pausa sem parcial ainda retomável (recomeça do zero), retomada com parcial, reinício remove temporários, remoção apenas de inativos, recuperação de `interrupted` com parcial, `queued` sem parcial, conclusão quando o arquivo final já existe e rejeição de local desconhecido.
+- **worker/processos (integração real):** lock/PID, parada antes de matar, parcial e integridade do arquivo final são exercitados pelo `smoke-test-resume.py`; não há testes unitários do worker.
+- **host:** dispatch, PING/GET_VERSION, comando desconhecido, SET_CONFIG, URL bloqueada, manifesto/instalação.
+- **main:** origem `chrome-extension://<id>/` passada pelo Chrome.
 
-Destaques de regressão:
-
-- `cancelled_download_does_not_resurrect` cobre uma corrida real encontrada durante o desenvolvimento: o worker podia reativar um download cancelado depois de pegar a vaga.
-- `cancel_queued_download_before_it_starts` garante que a fila respeita o cancelamento.
-- `main::tests` cobre o argumento de origem que o Chrome passa ao host
-  (`chrome-extension://<id>/`) e rejeita flags/URLs que não são origem. Esse
-  teste existe porque a versão anterior tratava a origem como uma opção
-  inválida da CLI, imprimia o uso e encerrava — o Chrome exibia
-  “Native host has exited.”.
+Testes que usam `/bin/sh`/sinais são `#[cfg(all(test, unix))]`; não rodam no Windows.
 
 ## Testes do frontend
-
-Execute:
 
 ```bash
 cd extension
@@ -54,12 +48,30 @@ npm test
 
 Arquivos:
 
-- `src/shared/format.test.ts` — bytes, velocidade, ETA, duração, datas, percentual, rótulos, truncamento.
-- `src/shared/url.test.ts` — validação, SSRF, IPs, extensões e tipos de mídia.
-- `src/shared/protocol.test.ts` — guardas de envelope/status, estados terminais, comandos, ordenação/mescla.
-- `src/content/detect.test.ts` — classificação de candidatos, URLs relativas, rejeição de blob/data/protocolos.
+- `src/shared/format.test.ts` — bytes, velocidade, ETA, datas, percentual, rótulos.
+- `src/shared/url.test.ts` — validação, SSRF, IPs, extensões/tipos.
+- `src/shared/protocol.test.ts` — guardas, estados, helpers, comandos, ordenação/mescla.
+- `src/content/detect.test.ts` — classificação de candidatos, URLs relativas, rejeição de blob/data.
 
-Limitação: não há testes de renderização de componentes Vue, nem testes do service worker com um mock de `chrome.*`.
+Limitação: não há testes de renderização Vue nem do service worker com mock de `chrome.*`.
+
+## Teste de fumaça de retomada (P0)
+
+```bash
+python3 native/scripts/smoke-test-resume.py
+```
+
+Usa um yt-dlp falso controlável, o enquadramento real de Native Messaging e manipulação de processos/banco. Cenários:
+
+1. fechar o Chrome no meio e reabrir;
+2. pausar e retomar;
+3. cancelar e reiniciar o host (cancelado não é recuperado);
+4. reboot com `.part`;
+5. servidor sem `Range` (reinício íntegro);
+6. `Range` recusado → `restart_required`, retomada recusada, reinício com `attempt=2`;
+7. dois cliques no mesmo download → um worker/um registro.
+
+Detalhes e critérios em [testing.md](testing.md). O teste é ignorado no Windows por usar sinais POSIX.
 
 ## Teste de fumaça real
 
@@ -69,38 +81,17 @@ cargo build
 python3 scripts/smoke-test.py
 ```
 
-O script:
-
-1. cria um diretório temporário e uma configuração isolada (`VD_CONFIG_DIR`);
-2. localiza `yt-dlp` e `ffmpeg` no `PATH`;
-3. abre o host via stdio;
-4. valida `PING`, `CHECK_DEPENDENCIES`, `EXTRACT_INFO`;
-5. inicia um download real de um MP4 público de 10 MB;
-6. acompanha eventos até `completed`;
-7. confere `GET_DOWNLOAD_STATUS`, `GET_HISTORY`;
-8. tenta analisar `http://169.254.169.254/...` e espera `BLOCKED_URL`;
-9. exclui o registro e confirma que o histórico ficou vazio.
-
-Use `--keep` para preservar os arquivos e `--url` para testar outra mídia.
+Fluxo com yt-dlp/FFmpeg reais: configuração isolada, `PING`, `CHECK_DEPENDENCIES`, `EXTRACT_INFO`, download de MP4 público, acompanhamento até `completed`, `GET_DOWNLOAD_STATUS`, `GET_HISTORY`, bloqueio de metadata e exclusão do registro. Use `--keep` para preservar arquivos.
 
 ## Teste de fila e cancelamento
 
 ```bash
-cd native
-cargo build
-python3 scripts/smoke-test-cancel.py
+python3 native/scripts/smoke-test-cancel.py
 ```
 
-Usa um yt-dlp falso que emite progresso e dorme. Não requer rede. Valida:
+Usa yt-dlp falso; valida cancelamento na fila/ativo, preservação do estado terminal e liberação da vaga.
 
-- cancelamento de download ainda na fila;
-- cancelamento de download ativo;
-- preservação do estado terminal após 0,8 s;
-- liberação da vaga para um novo download.
-
-## Teste com o PATH mínimo do Chrome
-
-O Chrome inicia o host com um `PATH` reduzido. Para reproduzir:
+## PATH mínimo do Chrome
 
 ```bash
 cd native
@@ -108,37 +99,19 @@ env -i HOME="$HOME" PATH=/usr/bin:/bin \
   ./target/debug/video-downloader-host --check
 ```
 
-O relatório deve mostrar `ytDlp.available: true`. Também foi validado um
-download real completo nesse ambiente, com o host resolvendo `yt-dlp` em
-`~/.local/bin` e o filho usando `/usr/local/bin/python3` (3.14) em vez do
-Python 3.9 de `/usr/bin`.
+O relatório deve mostrar `ytDlp.available: true`. Versões anteriores validaram um download real completo nesse ambiente; o teste de retomada não depende disso.
 
-## Build e diagnóstico
+## O que ainda não foi testado
 
-```bash
-cd extension
-npm install
-npm run build
-
-cd ../native
-cargo check
-cargo test
-cargo build --release
-./target/release/video-downloader-host --check
-```
-
-## O que não foi testado
-
-- Interface no Chrome real (popup e gerenciador) de ponta a ponta com o host instalado.
-- Registro e descoberta do host pelo Chrome (`chrome.runtime.connectNative`).
-- Combinação real de faixas separadas com FFmpeg (o download validado foi um MP4 progressivo).
-- Conversão real de áudio para MP3/M4A/WAV.
-- Extração do YouTube e comportamento com/sem runtime JavaScript (Deno).
-- Sites com login, cookies, DRM ou players MSE complexos.
-- Playlists, legendas, lives longas e arquivos muito grandes.
-- Falhas de rede, disco cheio, permissões negadas e arquivos corrompidos em cenários reais.
+- Interface no Chrome real de ponta a ponta com o host instalado.
+- Registro/descoberta do host pelo Chrome (`chrome.runtime.connectNative`) em máquina Windows.
+- Combinação real de faixas separadas e conversões de áudio (dependem de FFmpeg).
+- YouTube com/sem runtime JavaScript, login, cookies, DRM, MSE.
+- Playlists, lives longas e arquivos muito grandes.
+- Falhas reais de rede, disco cheio, permissões negadas e corrupção de arquivos.
 - Concorrência com vários downloads reais simultâneos.
-- Windows e Linux.
+- Windows em máquina real (instalação, registro, workers, retomada).
+- Linux com Chrome real.
 - Acessibilidade e contraste com ferramentas dedicadas.
 
-Essas lacunas estão registradas também no [roadmap](17-roadmap.md).
+Essas lacunas também aparecem no [roadmap](17-roadmap.md).

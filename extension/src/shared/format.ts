@@ -62,6 +62,10 @@ const STATE_LABELS: Record<DownloadState, string> = {
   preparing: 'Preparando',
   downloading: 'Baixando',
   processing: 'Processando',
+  paused: 'Pausado',
+  interrupted: 'Interrompido',
+  resuming: 'Retomando',
+  restart_required: 'Precisa reiniciar',
   completed: 'Concluído',
   cancelled: 'Cancelado',
   failed: 'Falhou'
@@ -76,6 +80,10 @@ const STATE_TONES: Record<DownloadState, 'neutral' | 'info' | 'success' | 'warni
   preparing: 'info',
   downloading: 'info',
   processing: 'warning',
+  paused: 'warning',
+  interrupted: 'warning',
+  resuming: 'info',
+  restart_required: 'danger',
   completed: 'success',
   cancelled: 'neutral',
   failed: 'danger'

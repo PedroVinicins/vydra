@@ -9,6 +9,7 @@ use serde_json::Value;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const HOST_NAME: &str = "com.pedro.videodownloader";
 
 /// Códigos de erro estáveis consumidos pela extensão.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -20,10 +21,13 @@ pub enum ErrorCode {
     InvalidArguments,
     DependencyMissing,
     ExtractionFailed,
+    #[allow(dead_code)]
     DownloadFailed,
     NotFound,
     ConfigError,
     HistoryError,
+    Conflict,
+    NotResumable,
     Internal,
 }
 
@@ -152,6 +156,15 @@ pub struct StartDownloadPayload {
 #[serde(rename_all = "camelCase")]
 pub struct DownloadIdPayload {
     pub download_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveDownloadPayload {
+    pub download_id: String,
+    /// Remove também `.part`/fragmentos. O arquivo final nunca é apagado.
+    #[serde(default)]
+    pub delete_files: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -338,6 +351,18 @@ pub struct DownloadStatus {
     pub selector: String,
     pub container: Option<String>,
     pub audio_format: Option<String>,
+    /// Diretório escolhido no momento em que o download foi criado. É usado
+    /// para retomar mesmo que a configuração global mude depois.
+    pub download_dir: Option<String>,
+    /// Arquivo temporário conhecido (`.part`, fragmento ou `.ytdl`).
+    pub temp_path: Option<String>,
+    /// `Some(true)` quando a retomada é possível, `Some(false)` quando um
+    /// reinício é obrigatório e `None` quando ainda não foi avaliado.
+    pub resume_supported: Option<bool>,
+    /// Motivo legível quando a retomada não é possível.
+    pub resume_reason: Option<String>,
+    /// Número da tentativa atual (1 na criação, incrementado em cada reinício).
+    pub attempt: u32,
     pub error: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,

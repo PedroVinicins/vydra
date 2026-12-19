@@ -105,7 +105,7 @@ pub fn run_with_timeout(mut command: Command, timeout: Duration) -> Result<Comma
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

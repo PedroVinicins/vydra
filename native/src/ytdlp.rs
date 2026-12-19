@@ -15,6 +15,9 @@ use std::time::Duration;
 pub const EXTRACT_TIMEOUT: Duration = Duration::from_secs(120);
 pub const PROGRESS_MARKER: &str = "@@PROGRESS@@";
 pub const FILE_MARKER: &str = "@@FILE@@";
+/// Emitido por `before_dl` com o caminho de destino antes da transferência.
+/// É a melhor fonte para descobrir o `.part` mesmo se o processo for morto.
+pub const DEST_MARKER: &str = "@@DEST@@";
 
 pub fn resolve_yt_dlp(config: &Config) -> Result<PathBuf, ApiError> {
     require_binary(
@@ -131,6 +134,11 @@ pub struct DownloadSpec<'a> {
 }
 
 /// Monta a lista de argumentos do yt-dlp. Nunca há interpolação de shell.
+///
+/// `--continue` e `--part` são sempre usados: em um download novo são no-op;
+/// em uma retomada permitem que o yt-dlp reaproveite o `.part`/fragmentos. Se
+/// o servidor não suportar `Range`, o próprio yt-dlp reinicia a transferência
+/// do zero em vez de corromper o arquivo.
 pub fn build_download_args(spec: &DownloadSpec<'_>) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "--no-playlist".into(),
@@ -141,8 +149,12 @@ pub fn build_download_args(spec: &DownloadSpec<'_>) -> Vec<String> {
         "--no-warnings".into(),
         "--no-simulate".into(),
         "--windows-filenames".into(),
+        "--continue".into(),
+        "--part".into(),
         "--progress-template".into(),
         format!("download:{PROGRESS_MARKER}%(progress)j"),
+        "--print".into(),
+        format!("before_dl:{DEST_MARKER}%(filename)s"),
         "--print".into(),
         format!("after_move:{FILE_MARKER}%(filepath)s"),
         "--paths".into(),
@@ -197,6 +209,9 @@ pub struct RawProgress {
     pub eta: Option<f64>,
     #[serde(default)]
     pub filename: Option<String>,
+    /// Caminho do arquivo temporário (`.part`) informado pelo progresso.
+    #[serde(default)]
+    pub tmpfilename: Option<String>,
     #[serde(default, rename = "_percent")]
     pub percent: Option<f64>,
 }
@@ -210,17 +225,26 @@ pub struct ProgressUpdate {
     pub speed: Option<f64>,
     pub eta_seconds: Option<i64>,
     pub filename: Option<String>,
+    pub temp_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum OutputLine {
     Progress(ProgressUpdate),
+    Destination(String),
     FinalFile(String),
     Ignored,
 }
 
 pub fn parse_output_line(line: &str) -> OutputLine {
     let trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix(DEST_MARKER) {
+        let path = rest.trim();
+        if !path.is_empty() {
+            return OutputLine::Destination(path.to_string());
+        }
+        return OutputLine::Ignored;
+    }
     if let Some(rest) = trimmed.strip_prefix(FILE_MARKER) {
         let path = rest.trim();
         if !path.is_empty() {
@@ -248,9 +272,20 @@ pub fn parse_output_line(line: &str) -> OutputLine {
             speed: parsed.speed,
             eta_seconds: parsed.eta.map(|eta| eta.round() as i64),
             filename: parsed.filename,
+            temp_path: parsed.tmpfilename,
         });
     }
     OutputLine::Ignored
+}
+
+/// Detecta se o servidor recusou `Range`/retomada. Nesse caso o `.part` não
+/// pode ser continuado e o estado correto é `restart_required`.
+pub fn range_unsupported(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    (lower.contains("range")
+        && (lower.contains("not support") || lower.contains("doesn't support")))
+        || lower.contains("unable to resume")
+        || lower.contains("http error 416")
 }
 
 /// Extrai um possível caminho de arquivo final de linhas de destino emitidas
@@ -290,6 +325,43 @@ mod tests {
         assert_eq!(args.last().unwrap(), "https://example.com/watch?v=1");
         assert!(args.iter().any(|a| a == "--"));
         assert!(!args.iter().any(|a| a.contains(';')));
+        assert!(args.iter().any(|a| a == "--continue"));
+        assert!(args.iter().any(|a| a == "--part"));
+        assert!(args.iter().any(|a| a.starts_with("before_dl:@@DEST@@")));
+    }
+
+    #[test]
+    fn parses_destination_marker_and_temp_file() {
+        match parse_output_line("@@DEST@@/tmp/downloads/video.mp4") {
+            OutputLine::Destination(path) => {
+                assert_eq!(path, "/tmp/downloads/video.mp4");
+            }
+            other => panic!("esperava destino, veio {other:?}"),
+        }
+        let line = r#"@@PROGRESS@@{"status":"downloading","downloaded_bytes":10,"total_bytes":100,"tmpfilename":"/tmp/downloads/video.mp4.part"}"#;
+        match parse_output_line(line) {
+            OutputLine::Progress(progress) => {
+                assert_eq!(
+                    progress.temp_path.as_deref(),
+                    Some("/tmp/downloads/video.mp4.part")
+                );
+            }
+            other => panic!("esperava progresso, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn detects_unsupported_range_servers() {
+        assert!(range_unsupported(
+            "ERROR: Unable to resume: server doesn't support Range requests"
+        ));
+        assert!(range_unsupported(
+            "HTTP Error 416: Requested Range Not Satisfiable"
+        ));
+        assert!(range_unsupported(
+            "The server does not support range requests"
+        ));
+        assert!(!range_unsupported("ERROR: Video unavailable"));
     }
 
     #[test]

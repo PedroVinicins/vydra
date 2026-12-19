@@ -7,15 +7,14 @@ O yt-dlp é o componente que interpreta páginas e baixa a mídia. O host não r
 Ordem:
 
 1. caminho configurado em `ytDlpPath` (se inválido, erro explícito — não há fallback silencioso);
-2. `~/.local/bin/yt-dlp`;
-3. `~/.cargo/bin/yt-dlp`;
-4. `/opt/homebrew/bin/yt-dlp`;
-5. `/usr/local/bin/yt-dlp`;
-6. `/usr/bin/yt-dlp`;
-7. `/bin/yt-dlp`;
-8. diretórios do `PATH`.
+2. pasta do executável do host;
+3. `<config_dir>/bin` (`~/Library/Application Support/VideoDownloader/bin` no macOS, `%LOCALAPPDATA%\VideoDownloader\bin` no Windows);
+4. diretórios do usuário (`~/.local/bin`, `~/.cargo/bin`, shims de pyenv/scoop);
+5. gerenciadores de pacote (Homebrew em `/opt/homebrew/bin` e `/usr/local/bin`; WinGet Links e Chocolatey no Windows);
+6. `PATH` herdado;
+7. diretórios do sistema (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) no Unix.
 
-O Chrome costuma iniciar o host com `PATH` reduzido (`/usr/bin:/bin`), por isso a lista explícita é importante.
+O Chrome costuma iniciar o host com `PATH` reduzido (`/usr/bin:/bin`), por isso a lista explícita é importante. A implementação fica em `platform.rs` e não assume que yt-dlp/FFmpeg estão no `PATH` do Chrome.
 
 ## Python e o PATH do Chrome
 
@@ -46,8 +45,9 @@ prioridade:
 7. `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`
 
 Assim, um Python 3.11+ instalado em `/usr/local/bin` ou no Homebrew vence o
-Python antigo de `/usr/bin`. Se nenhum interpretador compatível existir, o
-erro é traduzido para uma mensagem acionável. A verificação pode ser feita com:
+Python antigo de `/usr/bin`. No Windows, a lista equivalente inclui a pasta do
+host, scoop, pyenv-win, WinGet e Chocolatey. Se nenhum interpretador compatível
+existir, o erro é traduzido para uma mensagem acionável. A verificação pode ser feita com:
 
 ```bash
 cd native
@@ -91,7 +91,9 @@ yt-dlp \
   --no-warnings \
   --no-simulate \
   --windows-filenames \
+  --continue --part \
   --progress-template 'download:@@PROGRESS@@%(progress)j' \
+  --print 'before_dl:@@DEST@@%(filename)s' \
   --print 'after_move:@@FILE@@%(filepath)s' \
   --paths <pasta> \
   --output '%(title).150B [%(id)s].%(ext)s' \
@@ -108,7 +110,10 @@ Pontos importantes:
 - `--newline` garante uma linha por atualização.
 - `--progress-delta 1` evita spam de progresso.
 - `--no-simulate` força o download real; sem ele, `--print` poderia apenas simular.
-- `@@PROGRESS@@` e `@@FILE@@` são marcadores internos; linhas sem marcador são ignoradas.
+- `--continue --part` reaproveita `.part`/fragmentos; em download novo são no-op.
+- `@@PROGRESS@@`, `@@DEST@@` e `@@FILE@@` são marcadores internos; linhas sem marcador são ignoradas.
+- `before_dl` revela o destino **antes** da transferência, permitindo localizar o `.part` mesmo se o processo for morto.
+- Se o servidor recusar `Range`, o próprio yt-dlp reinicia a transferência do zero (não corrompe o arquivo).
 - `--paths` e `--output` mantêm os arquivos na pasta configurada.
 - `%(title).150B` limita o nome e `--windows-filenames` evita caracteres problemáticos.
 
@@ -120,16 +125,26 @@ Exemplo de linha real:
 @@PROGRESS@@{"status":"downloading","downloaded_bytes":1024,"total_bytes":10469273,"speed":512000.0,"eta":18,"filename":"video.mp4","_percent":0.00978}
 ```
 
-O host:
+O worker:
 
 1. remove o marcador;
 2. desserializa o JSON;
 3. usa `total_bytes` ou `total_bytes_estimate`;
 4. calcula o percentual por bytes baixados/total (mais confiável que `_percent` em alguns casos);
 5. converte `eta` para inteiro de segundos;
-6. emite `DOWNLOAD_PROGRESS` com o `DownloadStatus` atualizado.
+6. grava progresso, `.part` e velocidade no SQLite.
 
-Quando o status do yt-dlp é `finished`, o estado interno passa para `processing` até o merge/conversão terminar.
+O host/monitor lê o banco e emite `DOWNLOAD_PROGRESS`/`DOWNLOAD_STATE` para a extensão. Quando o status do yt-dlp é `finished`, o estado interno passa para `processing` até o merge/conversão terminar.
+
+## Detecção de Range/retomada
+
+`range_unsupported` reconhece mensagens como:
+
+- `Unable to resume`;
+- `server doesn't support Range requests`;
+- `HTTP Error 416` (Range não satisfatório).
+
+Nesses casos o worker grava `restart_required` e `resumeSupported=false` antes de publicar o estado; a UI oferece **Reiniciar**, não **Retomar**.
 
 ## Arquivo final
 

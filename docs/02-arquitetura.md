@@ -21,10 +21,15 @@
                        ▼
         Host nativo Rust (video-downloader-host)
         - protocolo/envelopes
-        - configuração JSON + SQLite
+        - configuração JSON + SQLite (fonte de verdade)
         - validação de URL/SSRF
-        - fila e concorrência
-                       │ stdout/stderr
+        - fila, concorrência e recuperação
+                       │ spawn de worker destacado
+                       ▼
+        video-downloader-host --worker <id>
+        - lock exclusivo + PID
+        - grava progresso no SQLite
+                       │
           ┌────────────┴────────────┐
           ▼                         ▼
        yt-dlp                    FFmpeg
@@ -53,18 +58,21 @@
 
 | Caminho | Responsabilidade |
 | --- | --- |
-| `native/src/main.rs` | CLI (`--version`, `--check`, `--extract`, `--print-manifest`) |
+| `native/src/main.rs` | CLI (`--version`, `--check`, `--extract`, `--print-manifest`, `--install-host`, `--uninstall-host`, `--install-status`, `--worker`) |
 | `native/src/host.rs` | Loop Native Messaging, dispatch, writer de eventos |
-| `native/src/manager.rs` | Fila, concorrência, cancelamento, progresso, abrir pasta |
+| `native/src/manager.rs` | Agendador/monitor: fila, concorrência, recuperação, pause/resume/restart/remove e emissão de eventos |
 | `native/src/ytdlp.rs` | Extração, argumentos de download, parser de progresso |
 | `native/src/formats.rs` | Parser do JSON do yt-dlp, opções de qualidade, allowlist |
-| `native/src/history.rs` | SQLite, consultas, exclusão e marcação de órfãos |
+| `native/src/history.rs` | SQLite (schema v2), migrações, transições, progresso e estado de retomada |
 | `native/src/config.rs` | Configuração JSON, normalização, gravação atômica |
 | `native/src/url_policy.rs` | Validação sintática, DNS e bloqueio de redes internas |
 | `native/src/deps.rs` | Detecção/versão de yt-dlp e FFmpeg |
 | `native/src/framing.rs` | Enquadramento de 4 bytes little-endian do Chrome |
 | `native/src/process.rs` | Execução sem shell, captura de saída e timeout |
-| `native/src/paths.rs` | Diretórios, expansão de `~`, resolução de executáveis |
+| `native/src/platform.rs` | Diretórios por SO, descoberta de executáveis, spawn/kill, registro do host |
+| `native/src/paths.rs` | Expansão de `~`/`%VAR%`, contenção de caminhos, gravação atômica |
+| `native/src/worker.rs` | Processo `--worker`, lock, ciclo do yt-dlp e persistência de progresso |
+| `native/src/state.rs` | Máquina de estados e classificações |
 | `native/src/protocol.rs` | Envelopes, payloads, códigos de erro |
 
 ## Fluxos
@@ -92,12 +100,14 @@ O host valida a URL (sintaxe + DNS) antes de iniciar o processo. O resultado inc
 ```text
 Popup → START_DOWNLOAD → manager.start()
   - valida URL/seletor/contêiner/áudio
-  - cria ID e linha no histórico
-  - responde imediatamente com estado "queued"
-  - thread do worker aguarda vaga (Condvar)
-  - executa yt-dlp com stdout lido linha a linha
-  - emite DOWNLOAD_PROGRESS / DOWNLOAD_STATE
-  - grava arquivo final no histórico
+  - deduplica por URL + configuração entre estados vivos
+  - grava linha status=queued no SQLite
+  - responde imediatamente com DownloadStatus
+  - pump() inicia `--worker <id>` se houver vaga
+      - worker adquire lock e grava PID
+      - preparing → downloading → processing → completed
+      - progresso é gravado no SQLite
+  - monitor relê o banco e emite DOWNLOAD_STATE
 ```
 
 O service worker escuta eventos e repassa `VD_EVENT` para popup/gerenciador. A UI também faz polling de estado a cada 2,5 s como fallback.
@@ -107,10 +117,12 @@ O service worker escuta eventos e repassa `VD_EVENT` para popup/gerenciador. A U
 - O host é um processo **stdio** iniciado pelo Chrome ao abrir a porta nativa.
 - A porta permanece aberta enquanto o service worker estiver ativo.
 - Se o Chrome suspender o service worker, a porta cai e o host encerra.
-- Ao reconectar, o service worker chama `GET_DOWNLOAD_STATUS` e marca como falho qualquer download local que o novo host não conheça.
-- O histórico no SQLite também marca, na inicialização, linhas ativas como interrompidas.
+- Ao reconectar, o service worker chama `GET_DOWNLOAD_STATUS`; a linha do SQLite é a verdade.
+- Downloads ativos desconhecidos são removidos do cache local (o host foi a fonte que os criou); entradas finais antigas são preservadas.
+- No startup, o host executa `recover_startup()`: encontra workers vivos pelo PID/lock, retoma `interrupted` com parcial e `Range`, e deixa `cancelled`/`paused` intactos.
+- Workers sobrevivem ao fim do host e do Chrome; o detalhe está em [download-resume.md](download-resume.md).
 
-Essa limitação está registrada no [ADR 0001](adr/0001-native-messaging-com-porta-persistente.md) e no [roadmap](17-roadmap.md).
+Veja também [ADR 0001](adr/0001-native-messaging-com-porta-persistente.md).
 
 ## Decisões relevantes
 
